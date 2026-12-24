@@ -1,6 +1,6 @@
 """Solve the same model with NGSolve and native CalculiX (ccx) and compare every node."""
 import sys, os, subprocess, tempfile; sys.path[:0] = [os.path.join(os.path.dirname(__file__), "..", "py"), os.path.dirname(__file__)]
-import numpy as np, engine, cases
+import numpy as np, engine, cases, fast
 def frd(path):
     out, cur, nodes = {}, None, {}
     for l in open(path):

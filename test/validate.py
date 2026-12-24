@@ -1,5 +1,5 @@
 import sys, os; sys.path[:0] = [os.path.join(os.path.dirname(__file__), "..", "py"), os.path.dirname(__file__)]
-import engine, cases
+import engine, cases, fast
 from concurrent.futures import ProcessPoolExecutor
 def one(n):
     try: return n, cases.run_check(n, lambda j: {k: v for k, v in engine.solve(j).items() if k != "run"}), None

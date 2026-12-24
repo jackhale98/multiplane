@@ -9,8 +9,6 @@ loaded by the temperature and the fluid traction (one-way).
 """
 import json, math, time
 import numpy as np
-import scipy.sparse as sp
-import scipy.sparse.linalg as sla
 from ngsolve import *
 from ngsolve.fem import IntegrationRule
 from netgen.geom2d import SplineGeometry
@@ -83,13 +81,45 @@ def nested_dissection(G, xy, leaf=60):
     return out
 
 
+COARSER = 2.5    # mesh size ratio of the coarse start
+FAST = None      # the compiled multicore solver of native/mf.c, when the host has one (js/linear.js in the app, test/fast.py in tests)
+
+
 class DirectSolver:
-    """SuperLU with scaling, our ordering, iterative refinement and a residual check.
+    """The compiled solver when there is one. Otherwise, or should it fail: SuperLU with scaling, our ordering, iterative refinement and a residual check.
     NGSolve's own Cholesky silently returns wrong answers for nonsymmetric matrices, so
     no result leaves this class without its residual having been verified."""
-    def __init__(self, idx, xy): self.idx, self.xy, self.perm, self.worst, self.fill = idx, xy, None, 0.0, 0
+    def __init__(self, idx, xy): self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.slow = idx, xy, None, 0.0, 0, None, None, FAST is None
+
+    def pattern(self, v, c, r):
+        """Which stored values matter: free rows and columns, and only where the entry or its mirror image is not zero."""
+        m = len(self.idx); at = np.full(len(r) - 1, -1, np.int32); at[self.idx] = np.arange(m, dtype=np.int32)
+        row = np.repeat(at, np.diff(r)); pos = np.flatnonzero((row >= 0) & (at[c] >= 0)); i, j = row[pos], at[c[pos]]
+        count = lambda k: np.r_[0, np.cumsum(np.bincount(k, minlength=m))].astype(np.int32); ptr = count(i)
+        twin = np.empty(len(j), np.int32); j = j.astype(np.int32)
+        if FAST.mirror(m, ptr, j, twin) < 0: return False      # needs a symmetric pattern
+        nz = v[pos] != 0; keep = nz | nz[twin] | (i == j); self.pos, self.gone = pos[keep], pos[~keep]; i, j = i[keep], j[keep]
+        late = np.ones(m, np.uint8); d = i == j; late[i[d & (v[self.pos] != 0)]] = 0; xy = self.xy[self.idx].astype(float)
+        return FAST.pattern(m, count(i), j, xy[:, 0].copy(), xy[:, 1].copy(), late) >= 0
+
+    def fast(self, mat, rhs):
+        v, c, r = (np.asarray(a) for a in mat.CSR()); b = np.ascontiguousarray(rhs[self.idx], dtype=float)
+        if not np.isfinite(b).all(): raise FloatingPointError("not finite")
+        if self.pos is None or v[self.gone].any():
+            if not self.pattern(v, c, r.astype(np.intp)): return None
+        val = v[self.pos]; x = np.empty(len(b))
+        if not np.isfinite(val).all(): raise FloatingPointError("not finite")
+        res = FAST.solve(val, b, x)          # relative residual of the scaled system, recomputed from the matrix itself
+        if not 0 <= res < 1e-7: return None
+        self.worst = max(self.worst, res); self.fill = int(FAST.fill()); return x
 
     def solve(self, mat, rhs):
+        if not self.slow:
+            x = self.fast(mat, rhs)
+            if x is not None: return x
+            self.slow = True
+        try: import scipy.sparse as sp, scipy.sparse.linalg as sla
+        except ImportError: raise EngineError("scipy", "The solver needs one more part.")      # the app loads it and solves again
         v, c, r = mat.CSR(); n = mat.height      # borrowed views: copied by the slicing below
         A = sp.csr_matrix((np.asarray(v), np.asarray(c), np.asarray(r).astype(np.int64)), shape=(n, n))[self.idx][:, self.idx]
         b = rhs[self.idx]
@@ -161,7 +191,7 @@ def outward(job):
 class Run:
     def __init__(self, job, log=lambda *a: None):
         self.job, self.log, self.t0, self.time = job, log, time.time(), {}
-        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}
+        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0
         self.dom = {d["id"]: d for d in job["domains"]}
         ph = job["physics"]
         kind = lambda k: [d["id"] for d in job["domains"] if d["mat"]["kind"] == k]
@@ -262,34 +292,45 @@ class Run:
         tr, te = X.TnT(); tr, te = (tr, te) if len(spaces) > 1 else ((tr,), (te,))
         U, W = dict(zip(names, tr)), dict(zip(names, te))
         lam = Parameter(1.0); self.lam = lam
-        Tt = U.get("T"); vol = 0 * x * te[0] * dx if names[0] != "u" else 0 * x * te[0][0] * dx; neu = {}
+        Tt = U.get("T"); none = 0 * x * te[0] * dx if names[0] != "u" else 0 * x * te[0][0] * dx; neu = {}
+        vol, fixed, moving_ = none, none, none       # everything; what never changes from step to step; what has to be redone in every step
+        hot = lambda ids, *props: on["heat"] and any(uses(self.dom[d]["mat"].get(q_), "T") for d in ids for q_ in props)
+        def add(term, still):
+            nonlocal vol, fixed, moving_
+            vol += term
+            if still: fixed += term
+            else: moving_ += term
         def I(cf, D=None, order=5):
             """One compiled integrator per physical term with a fitted quadrature order. Merging the terms into
             one form is ~15x slower to linearise."""
             rule = {TRIG: IntegrationRule(TRIG, order + (1 if self.axi else 0))}
             return cf.Compile() * (dx(definedon=D, intrules=rule) if D is not None else dx(intrules=rule))
-        def addb(kind, edges, term): neu.setdefault(kind, []).append((edges, term * ds(definedon=self.bnd(edges))))
+        def addb(kind, edges, term, still=True):
+            nonlocal fixed, moving_
+            t_ = term * ds(definedon=self.bnd(edges)); neu.setdefault(kind, []).append((edges, t_))
+            if still: fixed += t_
+            else: moving_ += t_
         # electric
         if on["electric"]:
             C = self.mats(self.conductors); sig = self.prop("sigma", Tt)
-            vol += I(sig * grad(U["V"]) * grad(W["V"]) * w, C, 4)
+            add(I(sig * grad(U["V"]) * grad(W["V"]) * w, C, 4), not hot(self.conductors, "sigma"))
             for b in self.bcs("current"): addb("V", b["edges"], -self.expr(b["I"]) / self.edge_len(b["edges"]) * W["V"] * w)
         # heat
         if on["heat"]:
             k = self.prop("k", Tt); Tv, s = U["T"], W["T"]
-            vol += I(k * grad(Tv) * grad(s) * w, None, 4)
+            add(I(k * grad(Tv) * grad(s) * w, None, 4), not hot(self.dom, "k"))
             for q in self.job.get("sources", []):
-                if q.get("Q") is not None: vol += -self.expr(q["Q"], Tv) * s * w * dx(definedon=self.mats([q["region"]]))
+                if q.get("Q") is not None: add(-self.expr(q["Q"], Tv) * s * w * dx(definedon=self.mats([q["region"]])), not uses(q["Q"], "T"))
                 if q.get("P") is not None:
                     vol_ = Integrate(w * dx(definedon=self.mats([q["region"]])), mesh)
-                    vol += -self.expr(q["P"]) / vol_ * s * w * dx(definedon=self.mats([q["region"]]))
-            if on["electric"]: vol += I(-lam * sig * InnerProduct(grad(U["V"]), grad(U["V"])) * s * w, self.mats(self.conductors), 4)
+                    add(-self.expr(q["P"]) / vol_ * s * w * dx(definedon=self.mats([q["region"]])), True)
+            if on["electric"]: add(I(-lam * sig * InnerProduct(grad(U["V"]), grad(U["V"])) * s * w, self.mats(self.conductors), 4), False)
             for b in self.bcs("heatflux"): addb("T", b["edges"], -self.expr(b["q"]) * s * w)
             for b in self.bcs("heatpower"): addb("T", b["edges"], -self.expr(b["P"]) / self.edge_len(b["edges"]) * s * w)
             for b in self.bcs("convection"): addb("T", b["edges"], self.expr(b["h"]) * (Tv - self.expr(b["Tinf"])) * s * w)
             for b in self.bcs("radiation"):
                 a4, b4 = (Tv + 273.15), (self.expr(b["Tamb"]) + 273.15)
-                addb("T", b["edges"], self.expr(b["eps"]) * SB * (a4 * a4 * a4 * a4 - b4 * b4 * b4 * b4) * s * w)
+                addb("T", b["edges"], self.expr(b["eps"]) * SB * (a4 * a4 * a4 * a4 - b4 * b4 * b4 * b4) * s * w, False)
         # flow
         if on["flow"]:
             u, v, p, q = U["u"], W["u"], U["p"], W["p"]
@@ -297,30 +338,29 @@ class Run:
             varmu = any(uses(self.dom[d]["mat"].get("mu"), "T") for d in self.fluids)
             visc = 2 * mu * InnerProduct(Sym(Grad(u)), Sym(Grad(v))) if varmu else mu * InnerProduct(Grad(u), Grad(v))
             hoop = lambda a: a[0] / x if self.axi else 0
-            vol += I((lam * rho * (InnerProduct(Grad(u) * u, v) + 0.5 * (div(u) + hoop(u)) * InnerProduct(u, v)) + visc - p * (div(v) + hoop(v)) - q * (div(u) + hoop(u))) * w, F)
+            add(I(lam * rho * (InnerProduct(Grad(u) * u, v) + 0.5 * (div(u) + hoop(u)) * InnerProduct(u, v)) * w, F), False)
+            add(I(visc * w, F), not hot(self.fluids, "mu")); add(I((-p * (div(v) + hoop(v)) - q * (div(u) + hoop(u))) * w, F), True)
             # grad-div term: zero for the true solution, but it keeps the discrete flow from leaking mass, which
             # otherwise shows up as a false heat source once the flow carries heat
-            self.gd = {g[0]: Parameter(0.0) for g in self.streams}; gd = mesh.MaterialCF({d: self.gd[g[0]] for g in self.streams for d in g}, default=0); vol += I(gd * (div(u) + hoop(u)) * (div(v) + hoop(v)) * w, F, 4)
-            if self.axi: vol += I((2 if varmu else 1) * mu * u[0] * v[0] / (x * x) * w, F)
+            self.gd = {g[0]: Parameter(0.0) for g in self.streams}; gd = mesh.MaterialCF({d: self.gd[g[0]] for g in self.streams for d in g}, default=0); add(I(gd * (div(u) + hoop(u)) * (div(v) + hoop(v)) * w, F, 4), True)
+            if self.axi: add(I((2 if varmu else 1) * mu * u[0] * v[0] / (x * x) * w, F), not hot(self.fluids, "mu"))
             gvec = CF(tuple(float(c) for c in self.job.get("gravity", (0, 0))))
             if on["heat"]:
                 cp = self.prop("cp"); beta = self.prop("beta"); Tref = float(self.job.get("Tref", 20))
                 conv = rho * cp * (u * grad(Tv))
                 T0 = self.expr(self.bcs("inlet")[0]["T"]) if self.bcs("inlet") and self.bcs("inlet")[0].get("T") is not None else CF(Tref)
-                vol += I((conv + 0.5 * rho * cp * (div(u) + hoop(u)) * (Tv - T0)) * s * w, F)      # energy-preserving form
-                if any(self.job.get("gravity", (0, 0))): vol += I(lam * rho * beta * (Tv - Tref) * (gvec * v) * w, F, 4)
+                add(I((conv + 0.5 * rho * cp * (div(u) + hoop(u)) * (Tv - T0)) * s * w, F), False)      # energy-preserving form
+                if any(self.job.get("gravity", (0, 0))): add(I(lam * rho * beta * (Tv - Tref) * (gvec * v) * w, F, 4), True)
                 # Streamline stabilisation for heat, switched on only where the mesh under-resolves the
                 # thermal layer (cell Peclet > 1), so it never blurs a resolved solution.
                 h = specialcf.mesh_size; uo = G["u"]; sp_ = sqrt(InnerProduct(uo, uo) + 1e-30)
                 al = self.prop("k", G["T"]) / (rho * cp + 1e-300); Pe = sp_ * h / (4 * al); on_ = IfPos(Pe - 1, (1 - 1 / Pe) ** 2, 0)
-                vol += I(on_ * h / (4 * sp_) * conv * (u * grad(s)) * w, F, 4)
+                add(I(on_ * h / (4 * sp_) * conv * (u * grad(s)) * w, F, 4), False)
             for b in self.bcs("outlet"):
                 off = self.p0[next(g[0] for g in self.streams if self.touching(g, "outlet") and self.edge_sides(b["edges"][0]) & set(g))][0]
                 addb("u", b["edges"], (self.expr(b.get("p", 0)) - off) * (v * specialcf.normal(2)) * w)
         self.vol, self.neu, self.X, self.rng, self.names = vol, neu, X, rng, names
-        a = BilinearForm(X); a += vol
-        for lst in neu.values():
-            for _, term in lst: a += term
+        a, fix = BilinearForm(X), BilinearForm(X); a += moving_; fix += fixed
         # Dirichlet values and starting point
         free = np.array(list(X.FreeDofs()), dtype=bool); vec = gf.vec.FV().NumPy(); vec[:] = 0
         def setb(g, items, zero=0):
@@ -372,27 +412,40 @@ class Run:
         ext = max(np.ptp([p.point[0] for p in mesh.vertices]), np.ptp([p.point[1] for p in mesh.vertices]))
         ufloor = 1e-6 * float(Integrate(self.prop("mu", CF(20.0)) / self.prop("rho") * dx(definedon=F), mesh) / Integrate(CF(1) * dx(definedon=F), mesh)) / ext if on["flow"] else 0
         floor = {"T": 1.0, "V": 1e-9, "u": ufloor, "p": 1}          # below these, changes are noise, not physics
+        still = gf.vec.CreateVector(); rest = gf.vec.CreateVector(); nil = gf.vec.CreateVector(); nil[:] = 0
         def newton(maxit, tol):
-            hist = []
+            hist = []; t = time.time(); fix.AssembleLinearization(nil); fix.Apply(nil, still); self.tick("assemble", t)      # strengths only change between calls
             for it in range(maxit):
-                t = time.time(); a.Apply(gf.vec, res); a.AssembleLinearization(gf.vec); self.tick("assemble", t)
+                t = time.time(); a.Apply(gf.vec, res); a.AssembleLinearization(gf.vec)
+                rest.data = fix.mat * gf.vec; res.data += rest + still; a.mat.AsVector().data += fix.mat.AsVector(); self.tick("assemble", t)
                 t = time.time(); d = S.solve(a.mat, res.FV().NumPy()); self.tick("linear solve", t)
                 old = vec.copy(); full = np.zeros_like(vec); full[S.idx] = d
                 e = 0.0
                 for n in names:
                     r = rng[n]; m = max(np.abs(vec[r] - full[r]).max(), floor[n]); e = max(e, np.abs(full[r]).max() / m) if n != "p" else e
-                step = 1.0
+                step = 1.0; self.steps += 1
                 if hist and e > 2 * hist[-1] and len(hist) > 2: step = 0.5
                 vec[:] = old - step * full; hist.append(e); self.log(f"iteration {it+1}: change {e:.1e}")
                 if not np.isfinite(e) or np.abs(vec).max() > 1e14 or (it > 7 and min(hist[-3:]) > 0.3): raise FloatingPointError
                 if e < tol or not nonlinear or (len(hist) > 1 and e < 1e-3 and 10 * e * e / hist[-2] < tol): return hist    # next step would be below tolerance
             raise FloatingPointError
         maxit = int(self.job.get("solver", {}).get("maxit", 20)); tol = float(self.job.get("solver", {}).get("tol", 1e-8)); self.meta["continuation"] = 1
+        begun = False
+        if nonlinear and self.seed is None and not self.coarse and mesh.ne > 700:
+            t = time.time(); self.log("solving on a coarse mesh first"); self.seed = self.rough(); self.tick("coarse start", t)
+        if nonlinear and self.seed:
+            t = time.time(); hold = vec.copy(); self.meta["coarse"] = {"dofs": self.seed.meta["dofs"], "steps": self.seed.steps}
+            for n in names: G[n].Set(self.seed.G[n], definedon=own[n].get("definedon"))
+            vec[~free] = hold[~free]; self.tick("setup", t)
+            try: self.set_gd(); lam.Set(1.0); hist = newton(12, tol); begun = True
+            except FloatingPointError: self.log("coarse start did not help"); vec[:] = hold
         try:
+            if begun: raise StopIteration
             if nonlinear: lam.Set(0.0); newton(maxit, 1e-2)          # only a starting point
             start = vec.copy(); first = self.first_strength(); self.meta["firstStrength"] = first
             if first < 0.5: raise FloatingPointError                  # strongly nonlinear: ramp up rather than waste iterations
             self.set_gd(); lam.Set(1.0); hist = newton(maxit, tol)
+        except StopIteration: pass
         except FloatingPointError:                       # ramp the nonlinearity in, geometrically
             if "first" not in locals(): raise EngineError("diverged", "The temperature-dependent properties have no steady solution at these conditions. Check for thermal runaway.")
             self.set_gd(); vec[:] = start; lv, nx, n, fac = 0.0, first if first < 1 else 0.1, 0, 5.0; good = vec.copy()
@@ -407,7 +460,15 @@ class Run:
             for k, (par, lvl) in self.p0.items(): vec[rng["p"].start + self.pdofs[k]] += lvl; par.Set(0.0)      # back to true pressure
             for g in self.streams:        # sealed: the average pressure is the one it was filled at, taken as zero
                 if not self.touching(g, "outlet"): D = self.mats(g); vec[rng["p"].start + self.pdofs[g[0]]] -= Integrate(G["p"] * w * dx(definedon=D), mesh) / Integrate(w * dx(definedon=D), mesh)
-        self.meta["newton"] = [float(h) for h in hist]; self.meta["residual"] = S.worst; self.meta["dofs"] = int(free.sum()); self.meta["fill"] = S.fill
+        self.meta["newton"] = [float(h) for h in hist]; self.meta["residual"] = S.worst; self.meta["dofs"] = int(free.sum()); self.meta["compiled"] = not S.slow; self.meta["fill"] = S.fill
+
+    def rough(self):
+        """The same problem on a much coarser mesh. The slow approach to a strongly nonlinear solution
+        happens there, and the real mesh only needs the last few steps. False if that fails: then it starts from nothing."""
+        try:
+            r = Run({**self.job, "solver": {**self.job.get("solver", {}), "tol": 1e-4}, "mesh": {**self.job["mesh"], "scale": COARSER * self.job["mesh"].get("scale", 1.0)}}); r.coarse = True; r.mesh = build_mesh(r.job, r.job["mesh"]["scale"])
+            r.w = self.w; r.G = {}; r.tolp = self.tolp; r.solve_fields(); return r
+        except Exception: return False      # whatever is wrong shows up again, with its proper message, on the real mesh
 
     def scales(self, g):
         """Typical density, viscosity, speed, size and warmth of one connected body of fluid."""
@@ -523,8 +584,11 @@ class Run:
         """Find rigid motions the supports leave free, per connected solid body, and name them."""
         n1 = V.ndof // 2; nv = self.mesh.nv; pts = np.array([p.point for p in self.mesh.vertices])
         els = np.array([[v.nr for v in e.vertices] for e in self.mesh.Elements(VOL) if e.mat in self.solids])
-        g = sp.coo_matrix((np.ones(els.size), (els.ravel(), np.roll(els, 1, 1).ravel())), shape=(nv, nv))
-        _, lab = sp.csgraph.connected_components(g, directed=False); used = np.unique(els)
+        lab = np.arange(nv)      # connected pieces: spread the smallest vertex number over every triangle until nothing changes
+        while True:
+            old = lab.copy(); np.minimum.at(lab, els, np.repeat(lab[els].min(1)[:, None], 3, 1)); lab = lab[lab]
+            if np.array_equal(lab, old): break
+        used = np.unique(els)
         springs = self.edges_of("spring")
         for c in np.unique(lab[used]):
             I = used[lab[used] == c]; P = pts[I]; o = P.mean(0); L = np.ptp(P, 0).max(); rows = []
@@ -706,7 +770,12 @@ class Run:
         tiny = 1e-6; ir = IntegrationRule(points=[(a * (1 - tiny) + tiny / 3, b * (1 - tiny) + tiny / 3) for a, b in ((1, 0), (0, 1), (0, 0), (.5, .5), (0, .5), (.5, 0))], weights=[1 / 6] * 6)   # a hair inside: u/r is 0/0 on the axis
         rv = np.array(raw(self.mesh.MapToAllElements(ir, VOL))).reshape(-1)
         ids = [d["id"] for d in self.job["domains"]]; D = self.mats(self.solids); mean = Integrate(self.F["svm"][0] * self.w * dx(definedon=D), self.mesh) / Integrate(self.w * dx(definedon=D), self.mesh)
-        out = []; L = max(np.ptp(self.P[:, 0]), np.ptp(self.P[:, 1])); m = v.copy(); o = np.argsort(-v)
+        out = []; L = max(np.ptp(self.P[:, 0]), np.ptp(self.P[:, 1])); m = v.copy()
+        # a point below the highest one of the triangles around it can't be a peak: this spares comparing it with every other point
+        T = self.P.reshape(-1, 6, 2); near_ = max(np.hypot(*(T[:, a] - T[:, b]).T).max() for a, b in ((0, 1), (1, 2), (2, 0))) < 0.04 * L
+        if near_:
+            _, node = np.unique(np.round(self.P / (self.tolp * 3)).astype(np.int64) @ np.array([1 << 26, 1]), return_inverse=True); node = node.reshape(-1); top = np.zeros(node.max() + 1); np.maximum.at(top, node, np.repeat(v.reshape(-1, 6).max(1), 6)); m[v < 0.9999 * top[node]] = 0
+        o = np.flatnonzero(m > 0); o = o[np.argsort(-v[o], kind="stable")]
         for i in o:
             if m[i] <= 0: continue
             p = self.P[i]; d = np.hypot(*(self.P - p).T); near = d < 0.04 * L

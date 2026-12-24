@@ -1,6 +1,6 @@
 # Multiplane
 
-Sketch a 2D part, add physics, solve it in the browser. Static files only: no server code, no build step, works offline after the first solve.
+Sketch a 2D part, add physics, solve it in the browser. Static files only: no server code, works offline after the first solve.
 
 Try it: https://jackhale98.github.io/multiplane/
 
@@ -11,6 +11,14 @@ Serve this folder with any static web server and open `index.html`:
 ```bash
 python3 -m http.server 8000
 ```
+
+The solver for large systems of equations is our own C code, compiled to WebAssembly. The deploy workflow does that. In a fresh clone, do it once (needs `clang` and `lld`):
+
+```bash
+sh native/build.sh
+```
+
+Without it the app still works, with SuperLU, only slower.
 
 Opening the file directly does not work, because browsers block workers and WebAssembly from `file://`. The first solve loads about 45 MB of solver files, which are then kept for offline use.
 
@@ -25,7 +33,15 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `js/studies.js`, `js/pool.js`, `js/worker.js` | Sweeps, optimisation, mesh check; parallel solver workers |
 | `js/view.js`, `js/field.js`, `js/plot.js`, `js/ui.js` | Drawing, result colours, charts, panels |
 | `py/engine.py` | The physics, written for NGSolve |
+| `native/mf.c`, `js/linear.js`, `js/thread.js` | Multicore solver for the equations, and the browser side of it |
+| `sw.js` | Offline use, and the page headers that allow several cores |
 | `vendor/` | Unmodified engines. See `licences.html` |
+
+## Speed
+
+- Equations are solved on up to eight cores. Browsers allow that only on an isolated page, so the first visit reloads once.
+- Studies, sweeps and mesh checks run several solves side by side on a computer, two at most on a phone.
+- Coupled and flow problems are first solved on a coarse mesh. The real mesh starts from that answer and needs only a few steps.
 
 ## Tests
 
@@ -37,7 +53,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `python3 test/systems.py` | Thirteen systems unlike the examples: several solids, several fluids, separate bodies. Known answers, and heat and force balances |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node (needs `ccx`) |
 
-The Python tests need `pip install ngsolve`. The browser test also needs Playwright, found through `NODE_PATH`, and `PY` set to the Python that has NGSolve.
+The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The browser test also needs Playwright, found through `NODE_PATH`, and `PY` set to the Python that has NGSolve.
 
 ## Limits
 

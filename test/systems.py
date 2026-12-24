@@ -1,6 +1,6 @@
 """Solve the systems from test/systems.mjs and check the physics: known answers where there are any, conservation everywhere."""
 import sys, os, json, math, subprocess; H = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [os.path.join(H, "..", "py"), H]
-import engine
+import engine, fast
 from concurrent.futures import ProcessPoolExecutor
 
 def bimetal():
