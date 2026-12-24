@@ -8,8 +8,11 @@ export async function variant(pool, m, over, { signal, log, opt } = {}) {
 export async function batch(pool, m, list, { signal, onone, opt } = {}) { pool.warm(Math.min(list.length, pool.max)); let n = 0; return Promise.all(list.map(async (o, i) => { const r = await variant(pool, m, o, { signal, opt }); r.i = i; if (!r.aborted) onone?.(r, ++n, list.length); return r; })); }
 export const range = (a, b, n) => Array.from({ length: n }, (_, i) => n < 2 ? a : a + (b - a) * i / (n - 1));
 export async function convergence(pool, m, { signal, onone } = {}) {      // the same model on ever finer meshes
-  const sc = [1.5, 1, .67, .45]; pool.warm(Math.min(sc.length, pool.max)); let n = 0;
-  const rs = await Promise.all(sc.map(async (s, i) => { const r = await variant(pool, m, {}, { signal, opt: { scale: s, adapt: 0 } }); r.scale = s; r.i = i; if (!r.aborted) onone?.(r, ++n, sc.length); return r; })); return judge(m, rs);
+  let sc = [1.5, 1, .67, .45], n = 0, limited = false; pool.warm(Math.min(sc.length, pool.max));
+  if (pool.cap) {      // a phone: one coarse solve tells how fine the finest mesh can be, then the others are spaced from there
+    const r = await variant(pool, m, {}, { signal, opt: { scale: 1.5, adapt: 0 } }), d = r.meta ? (r.meta.dofs || 0) + (r.meta.dofsS || 0) : 0, f = 1.5 * (r.meta?.eased || 1) * (d * 1.15 / pool.cap) ** .65; if (f > .45) { limited = true; sc = [2.744, 1.96, 1.4, 1].map(k => k * f); }
+  }
+  const rs = await Promise.all(sc.map(async (s, i) => { const r = await variant(pool, m, {}, { signal, opt: { scale: s, adapt: 0 } }); r.scale = s; r.i = i; if (!r.aborted) onone?.(r, ++n, sc.length); return r; })); return Object.assign(judge(m, rs), { limited });
 }
 export function judge(m, rs) {
   const ok = rs.filter(r => r.probes), out = { runs: rs, probes: {} }; if (ok.length < 3) return out;

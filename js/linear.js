@@ -4,7 +4,7 @@ const load = async f => { const r = await fetch(new URL('../solver/' + f, import
 const STACK = 262144;
 export async function linear() {
   let mem, mod, shared = self.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined';
-  if (shared) for (const maximum of [65536, 32768, 16384]) { try { mem = new WebAssembly.Memory({ initial: 256, maximum, shared: true }); break; } catch { /* less address space on phones */ } }
+  if (shared) for (const maximum of self.name === 'light' ? [16384, 8192] : [65536, 32768, 16384]) { try { mem = new WebAssembly.Memory({ initial: 256, maximum, shared: true }); break; } catch { /* less address space on phones */ } }
   if (mem) try { mod = await load('mf-threads.wasm'); } catch { mem = null; }
   if (!mem) { shared = false; mod = await load('mf.wasm'); mem = new WebAssembly.Memory({ initial: 256, maximum: 65536 }); }
   const x = (await WebAssembly.instantiate(mod, { env: { memory: mem } })).exports, helpers = []; x.threads(1, 1);
@@ -37,6 +37,7 @@ export async function linear() {
         if (x.factor(val) < 0 || x.solve(val, rhs, sol, 1e-13, 30) < 0) return -1; x.unscale(sol); read(out, d => d.set(view(Float64Array, sol, n))); return x.info(2);
       } catch { return -1; }
     },
-    fill: () => x.info(0)
+    fill: () => x.info(0),
+    size: () => mem.buffer.byteLength
   };
 }

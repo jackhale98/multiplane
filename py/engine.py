@@ -208,6 +208,10 @@ class Run:
 
     def tick(self, k, t): self.time[k] = self.time.get(k, 0) + time.time() - t
 
+    def unknowns(self):      # close to the number the solve will have: two per triangle for every quadratic field
+        on = self.on; per = {d: 2 * bool(on["heat"]) + 2 * (d in self.conductors) + 4.5 * bool(on["flow"] and d in self.fluids) + 4 * bool(on["structure"] and d in self.solids) for d in self.dom}
+        return sum(per[e.mat] for e in self.mesh.Elements(VOL))
+
     # helpers -------------------------------------------------------------
     def bcs(self, kind): return [b for b in self.job["bcs"] if b["kind"] == kind and b["edges"]]
     def bnd(self, edges): return self.mesh.Boundaries("|".join(edges) if edges else "__none__")
@@ -929,7 +933,12 @@ class Run:
 
 
 def solve(job, log=lambda *a: None):
-    job = outward(job); r = Run(job, log); t = time.time(); r.mesh = build_mesh(job, job["mesh"].get("scale", 1.0))
+    job = outward(job); r = Run(job, log); t = time.time(); size = job["mesh"].get("scale", 1.0); r.mesh = build_mesh(job, size); cap = job["mesh"].get("cap")
+    for _ in range(4):      # a phone: coarsen until the problem fits its memory
+        n = r.unknowns() if cap else 0
+        if n <= (cap or 0): break
+        size *= max(1.03, (n / cap) ** 0.66); r.mesh = build_mesh(job, size); r.meta["eased"] = size / job["mesh"].get("scale", 1.0)
+    r.job = job = {**job, "mesh": {**job["mesh"], "scale": size}}
     r.w = 2 * math.pi * x if r.axi else CF(job["thickness"] * MM); r.tick("mesh", t); passes = int(job["mesh"].get("adapt", 0)); hist = []
     L = max(abs(c) for s in job["segs"] for p in s["pts"] for c in p) or 1.0; r.tolp = L * 1e-6
     for k in range(passes + 1):
@@ -937,6 +946,7 @@ def solve(job, log=lambda *a: None):
         r.solve_fields()
         if r.on["structure"]: log("solving structure"); r.solve_structure()
         t = time.time(); r.recover(); r.tick("recover", t); dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0); hist.append({"dofs": dofs, "err": dict(r.err)})
+        if k < passes and cap and dofs * 1.6 > cap: r.meta["held"] = True; break
         if k == passes or dofs > job["mesh"].get("maxdofs", 60000): break
         o = np.argsort(-r.eta); c = np.cumsum(r.eta[o]); mark = np.zeros(len(o), bool); mark[o[:max(1, int(np.searchsorted(c, 0.6 * c[-1])))]] = True
         log(f"refining {int(mark.sum())} of {len(mark)} triangles")

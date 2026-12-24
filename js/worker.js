@@ -3,13 +3,13 @@ import { loadPyodide } from '../vendor/py/pyodide.mjs';
 import { linear } from './linear.js';
 const say = (m, t) => postMessage(m, t || []);
 const base = new URL('../vendor/py/', import.meta.url).href;
-let lin = null, slow = null;      // slow: fetch SciPy, which only the fallback solver needs
+let lin = null, slow = null, size = () => 0;      // slow: fetch SciPy, which only the fallback solver needs
 const ready = (async () => {
   const own = linear().catch(() => null);
   const py = await loadPyodide({ indexURL: base, packageBaseUrl: base, stdout() {}, stderr() {} });
   say({ type: 'boot', text: 'Loading solver' });
   const failed = [];
-  const quiet = { messageCallback() {}, errorCallback: m => failed.push(m) }; slow = () => py.loadPackage(['scipy'], quiet);
+  const quiet = { messageCallback() {}, errorCallback: m => failed.push(m) }; slow = () => py.loadPackage(['scipy'], quiet); size = () => Math.round((py._module.HEAP8.length + (lin?.size() || 0)) / 1048576);
   await py.loadPackage(await own ? ['ngsolve'] : ['scipy', 'ngsolve'], quiet);
   const src = await (await fetch(new URL('../py/engine.py', import.meta.url))).text();
   py.FS.writeFile('/home/pyodide/engine.py', src);
@@ -41,6 +41,6 @@ onmessage = async ({ data }) => {
     let [out, meta] = run(); if (meta.code === 'scipy') { try { await slow(); out.destroy(); [out, meta] = run(); } catch { /* offline */ } if (meta.code === 'scipy') meta = { ...meta, error: 'The equations have no unique solution. Something is not held or not connected.', code: 'singular' }; }
     const arrays = {}, xfer = [], d = out.get(1);
     for (const k of d.keys()) { const a = d.get(k), b = a.getBuffer(); arrays[k] = b.data.slice(); xfer.push(arrays[k].buffer); b.release(); a.destroy(); }
-    d.destroy(); out.destroy(); say({ type: 'done', id: data.id, meta, arrays }, xfer);
+    d.destroy(); out.destroy(); say({ type: 'done', id: data.id, meta: { ...meta, memory: size() }, arrays }, xfer);
   } catch (e) { say({ type: 'done', id: data.id, meta: { error: 'The solver ran out of memory or crashed. It will restart.', code: 'crash', where: {}, trace: String(e) }, arrays: {}, fatal: true }); }
 };
