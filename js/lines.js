@@ -1,6 +1,7 @@
 // Electric field lines. They start on charge and end on charge, each standing for the same amount of it, so they crowd
 // where the field is strong. Every surface of metal, and the edge of what is shown, is walked once: lines set out from
 // where charge is positive and run with the field, then what the negative side is still missing is traced backwards.
+// Where a gap has closed a little, the lines are traced on the drawing with the field carried back to it, and moved with the parts when shown.
 const EDGE = [[0, 1, 3], [1, 2, 4], [2, 0, 5]];
 // the surfaces themselves don't change with the voltages, so they are found once
 function surfaces(f) {
@@ -20,9 +21,11 @@ function slope(f, a, [e, u, v, w]) { const { x, y } = f.A, g = e * 6, ax = x[g],
 export const potential = (A, turn = 0) => { if (!A.potb) return A.pot; const t = turn * Math.PI / 180, c = Math.cos(t), s = Math.sin(t); return Float64Array.from(A.pota, (v, i) => v * c + A.potb[i] * s + (A.potc ? A.potc[i] : 0)); };
 export function forcelines(f, n = 26) {
   const none = { S: [], T: [], tips: [], chains: [], n }, A = f.A; if (!A?.E || !A.pot && !A.pota) return none; const { rows, size, foil, solid } = f.rims ??= surfaces(f), swung = !!A.potb, axi = f.axi, { x, y } = A, back = swung ? potential(A, f.turn) : null;
-  const eps = g => { for (const i of [3, 4, 5]) if (A.E[g + i] > 0) return A.D[g + i] / A.E[g + i]; return 0; }, field = (px, py, hit) => { if (back) { const [a, b] = slope(f, back, hit); return [-a, -b]; } return [f.at('Ex', px, py, hit), f.at('Ey', px, py, hit)]; };
+  const eps = g => { for (const i of [3, 4, 5]) if (A.E[g + i] > 0) return A.D[g + i] / A.E[g + i]; return 0; }, carry = A.gx ? hit => { const [a, b] = slope(f, A.gx, hit), [c, d] = slope(f, A.gy, hit); return [1 + a * 1e3, b * 1e3, c * 1e3, 1 + d * 1e3]; } : null, field = (px, py, hit) => {
+    if (!carry) { if (back) { const [a, b] = slope(f, back, hit); return [-a, -b]; } return [f.at('Ex', px, py, hit), f.at('Ey', px, py, hit)]; }
+    const [a, b, c, d] = carry(hit); let u = f.at('Ex', px, py, hit), w = f.at('Ey', px, py, hit); if (back) { const [p, q] = slope(f, back, hit), J = a * d - b * c; u = (c * q - d * p) / J; w = (b * p - a * q) / J; } return [d * u - b * w, a * w - c * u]; };
   // how much charge sits on every stretch of a surface
-  let plus = 0, minus = 0; for (const row of rows) for (const s of row) { const g = s.e * 6, dx = x[s.q] - x[s.p], dy = y[s.q] - y[s.p], L = Math.hypot(dx, dy), other = [g, g + 1, g + 2].find(i => i !== s.p && i !== s.q); let nx = -dy / L, ny = dx / L; if ((x[other] - x[s.p]) * nx + (y[other] - y[s.p]) * ny < 0) { nx = -nx; ny = -ny; } s.n = [nx, ny]; s.L = L; const c = [0, 0, 0]; for (const i of [s.p, s.q]) c[i - g] = .5; const v = field(x[s.m], y[s.m], [s.e, ...c]); s.f = (v[0] * nx + v[1] * ny) * eps(g) * L * (axi ? 2 * Math.PI * Math.max(0, x[s.m]) : 1) || 0; s.f > 0 ? plus += s.f : minus -= s.f; }
+  let plus = 0, minus = 0; for (const row of rows) for (const s of row) { const g = s.e * 6, dx = x[s.q] - x[s.p], dy = y[s.q] - y[s.p], L = Math.hypot(dx, dy), other = [g, g + 1, g + 2].find(i => i !== s.p && i !== s.q); let nx = -dy / L, ny = dx / L; if ((x[other] - x[s.p]) * nx + (y[other] - y[s.p]) * ny < 0) { nx = -nx; ny = -ny; } s.n = [nx, ny]; s.L = L; const c = [0, 0, 0]; for (const i of [s.p, s.q]) c[i - g] = .5; const v = field(x[s.m], y[s.m], [s.e, ...c]); s.f = (v[0] * nx + v[1] * ny) * eps(g) * L * (axi ? 2 * Math.PI * Math.max(0, x[s.m] + (carry ? A.gx[s.m] * 1e3 : 0)) : 1) || 0; s.f > 0 ? plus += s.f : minus -= s.f; }
   const most = f.M ? f.quant = Math.max(f.quant || 0, plus, minus) : Math.max(plus, minus); if (!(most > 0)) return none; const each = most / n, long = 6 * size, lines = [], ends = [];
   // steps as large as the triangles allow, each aimed with the field half-way along it
   const trace = (s, t, way) => {

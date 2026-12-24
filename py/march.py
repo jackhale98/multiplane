@@ -45,6 +45,9 @@ class Clock:
         for q in self.led: self.lead(q)
 
 
+class Shut(Exception): """A gap has closed, and what comes after isn't worked out."""
+
+
 def march(clock, u, stage, judge, label, alg=None, opening=True, each=None, ready=None):
     """From time 0 to the end. stage(before, h, t, guess) gives the solution of one stage; judge(error, u) the size of an error, 1 being
     just acceptable. Returns the kept moments with the solution and its rate at each."""
@@ -62,6 +65,9 @@ def march(clock, u, stage, judge, label, alg=None, opening=True, each=None, read
             b = u + h * (B1 * k1 + B2 * k2); U3 = stage(b, g, t1, b + g * k2); k3 = (U3 - b) / g; e = judge(h * (E1 * k1 + E2 * k2 + E3 * k3), U3)
             if not math.isfinite(e): raise FloatingPointError
         except FloatingPointError: ok, e = False, None
+        except Shut:
+            ok, e = False, None
+            if h < 1e-3 * max(t, JUMP * end): clock.shut = t; break
         if not ok or e > 1:
             back += 1; h *= .2 if e is None else max(.2, .85 * e ** (-1 / 3)); fresh = fresh or not ok
             if h < 1e-12 * end or back > MOST: raise EngineError("diverged", f"The solution could not be followed beyond {span(t)}. Something changes too fast there, or the flow no longer has a smooth solution.")
@@ -79,7 +85,7 @@ def march(clock, u, stage, judge, label, alg=None, opening=True, each=None, read
         h = full * f if f > 1.3 or f < 1 else full
         if land and t < end: fresh = True; k0 = None; h = min(h, JUMP * end if t in clock.jumps else h)
         if time.time() - told > .25: told = time.time(); clock.log(f"{label} {span(t)} of {span(end)}")
-    clock.info[label] = dict(steps=steps, rejected=back, least=min(hist), most=max(hist)); return times, sol, rate
+    clock.info[label] = dict(steps=steps, rejected=back, least=min(hist, default=0), most=max(hist, default=0)); return times, sol, rate
 
 
 def span(t):
@@ -160,19 +166,26 @@ class Solid:
     """Parts whose own mass holds them back: M d'' + C d' + K d = loads. The unknowns of a step are the movement and its speed.
     Damping is a share of what would stop every swing, the same for the slowest swing and one four times as quick, less in between."""
     def __init__(self, run, extra):
-        r = self.r = run; self.__dict__.update(r.solid); c = r.clock; V, S, vec = self.V, self.S, self.vec; u, v = V.TnT(); self.extra = extra; self.n = V.ndof; self.M = BilinearForm(V); self.M += (self.inertia(u, v) if r.plate else r.prop("rho") * InnerProduct(u, v) * self.w) * dx(definedon=self.D); self.M += (r.P2.nothing(u, v) if r.plate else 0 * InnerProduct(Grad(u), Grad(v))) * dx(definedon=self.D); self.M.Assemble()
+        r = self.r = run; self.__dict__.update(r.solid); c = r.clock; self.pair = r.pair      # pair: the field that follows the movement
+        if self.pair: self.S = self.pair.K
+        V, S, vec = self.V, self.S, self.vec; self.lasts = 0.0; u, v = V.TnT(); self.extra = extra; self.n = V.ndof; self.M = BilinearForm(V); self.M += (self.inertia(u, v) if r.plate else r.prop("rho") * InnerProduct(u, v) * self.w) * dx(definedon=self.D); self.M += (r.P2.nothing(u, v) if r.plate else 0 * InnerProduct(Grad(u), Grad(v))) * dx(definedon=self.D); self.M.Assemble()
         self.res = vec.copy(); self.t1, self.t2 = self.gf.vec.CreateVector(), self.gf.vec.CreateVector(); self.idx = S.idx; bcs = [b for b in r.job["bcs"] if b["kind"] in ("pressure", "traction", "force", "displacement", "moment")] + r.job.get("face", []) + r.job.get("warps", []); self.timed = bool(extra) or "T" in r.G or moves(bcs); self.held_ = None; self.fv = None
         c.set(0); vec[:] = 0; T = r.G.get("T"); calm = c.settled.get("structure"); hold = T.vec.FV().NumPy().copy() if T is not None else None
         if not calm and T is not None: T.vec.FV().NumPy()[:] = float(r.job.get("Tref", 20))
-        if calm: f0 = self.load()
+        if calm and self.pair:
+            import moving; self.pair.base = self.load()
+            try: f0, _ = moving.rest(self.pair)
+            except moving.Snap as e: raise moving.snapped(e.q, r)
+            self.pair.K.inv = None
+        elif calm: f0 = self.load()
         else: self.own.Assemble(); f0 = self.own.vec.FV().NumPy().copy()
-        if not self.adrift: self.settle(f0)
+        if not self.adrift and not (calm and self.pair): self.settle(f0)
         if not calm: vec[~self.free] = 0 * vec[~self.free]
         if T is not None: T.vec.FV().NumPy()[:] = hold
         self.start = np.r_[vec, 0 * vec]; self.a.AssembleLinearization(self.gf.vec); self.K = self.a.mat.CreateMatrix(); g = np.zeros(self.n); self.grips(self.a.mat, g); self.K.AsVector().data = self.a.mat.AsVector(); A = self.K
         if self.adrift: A = self.K.CreateMatrix(); A.AsVector().data = self.K.AsVector() + (6 / c.end) ** 2 * self.M.mat.AsVector()      # how far it could drift in the time given
         S.solve(A, f0); self.still = 0.0
-        for q in np.linspace(0, 1, 9): c.set(q * c.end); d = S.again(self.load() - f0 + (self.push(vec) if T is not None else 0)); self.still = max(self.still, float(np.abs(self.spread(d)[self.at_()]).max()))
+        for q in np.linspace(0, 1, 9): c.set(q * c.end); d = S.again(self.load() + (self.drawnpull() if self.pair else 0) - f0 + (self.push(vec) if T is not None else 0)); self.still = max(self.still, float(np.abs(self.spread(d)[self.at_()]).max()))
         self.set_ = float(np.abs(self.held()[self.at_()]).max()); z = np.random.default_rng(1).standard_normal(len(self.idx)); full = np.zeros(self.n); w1 = 0.0      # slowest swing
         if self.adrift: w1 = self.first_swing((6 / c.end) ** 2)
         for _ in range(0 if self.adrift else 40):
@@ -198,11 +211,18 @@ class Solid:
     def load(self):
         if self.fv is None or self.timed: self.fv = self.loads(False); self.fv = self.fv + self.extra["now"] if self.extra else self.fv
         return self.fv
+    def drawnpull(self): return self.pair.pull(np.zeros(self.n))
+    def tug(self, at):
+        import moving
+        try: return self.pair.pull(at)
+        except moving.Closed: self.h = None; raise Shut()
+    def far(self, d): k = self.n // 2; nv = self.r.mesh.nv; return float(np.hypot(d[:nv], d[k:k + nv]).max())
     def drag(self, v): return self.al * self.mul(self.M.mat, v) + self.be * self.mul(self.K, v)
     def stage(self, before, h, t, guess):
         r = self.r; r.clock.set(t); f = self.load(); n = self.n; d0, v0 = before[:n], before[n:]; vec = self.vec; vec[:] = guess[:n]
         if self.held_ is None or self.timed: self.held_ = self.held()
-        vec[~self.free] = self.held_[~self.free]; q = 1 / h ** 2 + self.al / h; s = 1 + self.be / h; last = None
+        vec[~self.free] = self.held_[~self.free]; q = 1 / h ** 2 + self.al / h; s = 1 + self.be / h; last = prev = None; base = f; x, was = vec.copy(), None
+        if self.pair: f = base + self.tug(x)
         for it in range(20):
             t_ = time.time(); self.a.Apply(self.gf.vec, self.t1); g = self.t1.FV().NumPy() - f; self.grips(None, g); dv = (vec - d0) / h; g += self.mul(self.M.mat, (dv - v0) / h) + self.drag(dv); renew = self.h != h or last is not None and last > .3
             if renew:
@@ -211,11 +231,15 @@ class Solid:
                 A.AsVector().data += q * self.M.mat.AsVector() + (s - 1) * self.K.AsVector(); r.tick("assemble", t_); t_ = time.time(); d = self.S.solve(A, g); self.h = h; self.made += 1
             else: d = self.S.again(g)
             r.tick("linear solve", t_); vec[self.idx] -= d; r.steps += 1
+            if self.pair and (not self.big or float(np.abs(d).max()) < 1e-2 * max(float(np.abs(vec).max()), 1e-30)):      # how much the field still has to learn of the movement in this step. What it leads to falls with the square of the step
+                gone = self.far(vec - x)
+                if was: self.lasts = max(.7 * self.lasts, gone / was / h ** 2)
+                if self.lasts * h * h * gone > .02 * r.clock.tol * max(self.seen, .2 * self.still) if self.lasts else gone > 0: was = gone; x = vec.copy(); f = base + self.tug(x); continue
             if not self.big: break
             e = float(np.abs(d).max()) / max(float(np.abs(vec).max()), 1e-30)
             if not math.isfinite(e): self.h = None; raise FloatingPointError
             if e < 1e-7: break
-            last = e / prev if it and not renew else None; prev = e
+            last = e / prev if prev and not renew else None; prev = e
         else: self.h = None; raise FloatingPointError
         return np.r_[vec, (vec - d0) / h]
     def judge(self, err, u):
@@ -223,7 +247,9 @@ class Solid:
     def run(self):
         c = self.r.clock; self.t, self.X, self.dX = march(c, self.start, self.stage, self.judge, "movement at"); c.info["movement at"]["f1"] = self.f1; c.info["movement at"]["matrices"] = self.made
     def show(self, i):
-        n = self.n; self.vec[:] = self.X[i][:n]; f = self.loads(); self.finish(f - self.mul(self.M.mat, self.dX[i][n:]) - self.drag(self.X[i][n:])); self.r.loadvec = f
+        n = self.n
+        if self.pair: self.pair.pull(self.X[i][:n], 0)
+        self.vec[:] = self.X[i][:n]; f = self.loads(); self.finish(f - self.mul(self.M.mat, self.dX[i][n:]) - self.drag(self.X[i][n:])); self.r.loadvec = f
 
 
 # ------------------------------------------------------------------ the whole story
@@ -238,6 +264,7 @@ def story(r):
     """Solve a job over time: every physics from start to end, then the results at each kept moment."""
     job, on = r.job, r.on; c = r.clock = Clock(job["time"]); c.log = r.log; r.G = {}; r.mag = r.est = None; mg = es = None; more = []; base = job.get("sources", []); some = any(on[k] for k in ("heat", "electric", "flow", "axial")); m = None
     if moves([job["bcs"], job.get("sources"), job.get("magnetics"), job.get("electrostatics"), job.get("omega")]): c.hmax = min(c.hmax, 2 * c.end / c.count)      # something keeps changing: never step over it
+    r.shape = r.pair = None; c.shut = None
     if on["magnetic"]:
         import magnetics; mg = magnetics.of(r)
         if mg.ac: r.log("solving the alternating field"); r.partners.append(mg); c.set(0); mg.begin()
@@ -259,17 +286,31 @@ def story(r):
         if es: es.solve()
     def moving():
         extra = {}
-        if on["flow"] or mg or es:
+        if follow:
+            import moving; moving.start(r)
+            if on["flow"]:
+                F = []
+                for i in range(n): c.set(times[i]); flows(i, True, None); F.append(r.fluid_load())
+                extra["now"] = np.zeros(r.V.ndof); c.follow(times, F, extra["now"])
+        elif on["flow"] or mg or es:
             F = []
             for i in range(n): pieces(i); F.append((r.fluid_load() if on["flow"] else 0) + (mg.load(r.V) if mg else 0) + (es.load(r.V) if es else 0))
             extra["now"] = np.zeros(r.V.ndof); c.follow(times, F, extra["now"])
         if "T" in r.G: g = m["names"].index("T"); s_ = r.rng["T"]; c.follow(times, [q[s_] for q in m["X"]], r.G["T"].vec.FV().NumPy())
-        s = Solid(r, extra); s.run(); c.led = [q for q in c.led if q[2] is not extra.get("now") and not ("T" in r.G and q[1][0].size == r.G["T"].vec.size and q is c.led[-1])]; return s
+        s = Solid(r, extra); s.run()
+        if follow:
+            K = []
+            for q in s.X: r.shape.lay(r.V, q[:s.n]); K.append(r.shape.closed())
+            moving.record(r, K, r.pair)
+            if c.shut is not None: r.meta["follow"]["shut"] = dict(t=float(c.shut), touch=False)
+        c.led = [q for q in c.led if q[2] is not extra.get("now") and not ("T" in r.G and q[1][0].size == r.G["T"].vec.size and q is c.led[-1])]; return s
     def show(i, first=False, X=None):
         c.set(times[i]); r.__dict__.pop("_vr", None); r.__dict__.pop("_ch", None)
         if m: flows(i, first, X)
-        if mg: mg.recall(i) if hasattr(mg, "track") else mg.solve()
-        if es: es.solve()
+        if follow: solid or r.pair.pull(slow[0][i], 0)
+        else:
+            if mg: mg.recall(i) if hasattr(mg, "track") else mg.solve()
+            if es: es.solve()
         if on["structure"]: shape(i)
         t = time.time()
         if first or r.beam: r.recover(); r.sample()
@@ -281,6 +322,7 @@ def story(r):
         if r.beam: r.solve_structure(); return
         q = r.solid
         if solid: solid.show(i); return
+        if follow: q["vec"][:] = slow[1][i]; r.loadvec = f = slow[2][i]; q["finish"](f); return
         f = q["loads"](); r.loadvec = f; q["settle"](f, 1.0 if q["big"] and shape.at is not None and abs(shape.at - i) == 1 else 0.0); q["finish"](f); shape.at = i
     shape.at = None
     def flows(i, first, X):
@@ -288,12 +330,16 @@ def story(r):
         if m["hot"] or first: m["mass"].Assemble()
         v = r._gX.vec.CreateVector(); v.FV().NumPy()[:] = m["rate"][i]; r.rate = (m["mass"].mat * v).Evaluate().FV().NumPy().copy()
         if "T" in r.G: gain.vec.data = v
-    solid = None
+    solid = slow = None; follow = False
     if on["structure"] and not r.beam:
-        c.set(0); (m or mg or es) and pieces(0); r.solve_structure()
-        if c.inertia: solid = moving()
+        c.set(0); (m or mg or es) and pieces(0); r.solve_structure(); import moving as mv; follow = mv.wanted(r) and not hasattr(mg, "track")
+        def before(i): c.set(times[i]); m and flows(i, True, None)
+        if c.inertia: solid = moving(); times = c.times = list(solid.t)
+        elif follow: slow = mv.slowly(r, times, before); times = c.times = times[:len(slow[0])]
+        n = len(times)
+        if follow and n < 2: raise EngineError("snap", "The gap closes at the very start, so there is nothing to follow. Raise the load more slowly, or solve a shorter time.")
     last = n - 1; show(last, True); near = np.repeat(r.elreg > -2, 6); at = np.flatnonzero(near); P = r.P[at]; key = np.round(P / (r.tolp * 3)).astype(np.int64); key -= key.min(0); _, one, back = np.unique((key[:, 0] * (key[:, 1].max() + 1) + key[:, 1]) * (len(r.dom) + 2) + np.repeat(r.elreg, 6)[at] + 1, return_index=True, return_inverse=True)
-    names = [k for k in r.arr if k not in ("x", "y", "region")]; lean = bool(job.get("lean")); kept = {k: np.empty((n, len(at) if k in RAW else len(one)), np.float32) for k in (("svm",) if lean else names) if k in names}; span = {}; series = {p["id"]: dict(v=[None] * n, at=[None] * n) for p in job["probes"]}; books = [None] * n; pulls = [None] * n; drags = [None] * n; free = mg.bodies() if mg else []; spots_ = [mg.centre(g) for g in free]; loose = es.bodies() if es else []; spots2 = [es.centre(g) for g in loose]; wired = [None] * n
+    names = [k for k in r.arr if k not in ("x", "y", "region")]; lean = bool(job.get("lean")); kept = {k: np.empty((n, len(at) if k in RAW else len(one)), np.float32) for k in (("svm",) if lean else names) if k in names}; span = {}; series = {p["id"]: dict(v=[None] * n, at=[None] * n) for p in job["probes"]}; books = [None] * n; pulls = [None] * n; drags = [None] * n; free = mg.bodies() if mg else []; loose = es.bodies() if es else []; wired = [None] * n
     for i in [last, *range(last)]:
         if i != last: show(i)
         c.log(f"results {i + 1} of {n}")
@@ -307,12 +353,14 @@ def story(r):
         for q in got:
             s = series[q["id"]]; s["v"][i] = q.get("value"); s["at"][i] = q.get("at")
             if "error" in q: s["error"] = q["error"]
-        books[i] = r.balance(); pulls[i] = [[float(q) for q in mg.pull(g, c_)] for g, c_ in zip(free, spots_)]; drags[i] = [[float(q) for q in es.pull(g, c_)] for g, c_ in zip(loose, spots2)]; wired[i] = [[e.get("U"), e.get("Q")] for e in es.electrodes()[0]] if es else None; r.tick("measure", t)
+        books[i] = r.balance()
+        with r.bent(): pulls[i] = [[float(q) for q in mg.pull(g)] for g in free]; drags[i] = [[float(q) for q in es.pull(g)] for g in loose]; wired[i] = [[e.get("U"), e.get("Q")] for e in es.electrodes()[0]] if es else None; r.tick("measure", t)
     peak = int(np.nanargmax([np.nanmax(q) for q in kept["svm"]])) if "svm" in kept else last
     if n > 1: show(peak)
     spots = r.hotspots(); show(last); t = time.time(); T = r.P.reshape(-1, 6, 2)[:, :3][r.elreg > -2]; e = np.linalg.norm(T - np.roll(T, 1, 1), axis=2); a = np.abs((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1]) - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1])) / 2; ql = 4 * math.sqrt(3) * a / (e ** 2).sum(1)
-    if mg: r.meta["magnetic"] = mg.report() | {"pulls": pulls}
-    if es: r.meta["static"] = es.report() | {"pulls": drags, "wired": wired}
+    with r.bent():
+        if mg: r.meta["magnetic"] = mg.report() | {"pulls": pulls}
+        if es: r.meta["static"] = es.report() | {"pulls": drags, "wired": wired}
     dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0) + r.meta.get("dofsM", 0) + r.meta.get("dofsE", 0)
     r.meta.update(probes=[{"id": k, **({"value": s["v"][last], "at": s["at"][last]} if s["v"][last] is not None else {"error": s.get("error", "This has no value here.")})} for k, s in series.items()], series=series, err=r.err, adapt=[{"dofs": dofs, "err": dict(r.err)}], elements=int((r.elreg > -2).sum()), quality={"min": float(ql.min()), "mean": float(ql.mean())}, hotspots=spots, balance=books[last], ranges=span, warn=r.warn)
     r.meta["clock"] = dict(times=[float(q) for q in times], end=c.end, stops=c.stops, peak=peak, runs=c.info, balances=books, tol=c.tol); r.tick("post", t); r.meta["time"] = {k: round(v, 3) for k, v in r.time.items()}; r.meta["seconds"] = round(time.time() - r.t0, 3)

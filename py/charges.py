@@ -221,6 +221,7 @@ class Static:
         self._f = {}; self.__dict__.pop("_kept", None)
 
     def solve(self): self.begin(); self.heed(); self.meet(True); self.check()
+    def reshape(self): self.solved = False; self.__dict__.pop("_caps", None)      # the parts have moved
     def check(self):
         """A loss factor that has gone below zero: beyond the point where an insulator can still get rid of its heat, the equations have such an answer, but nature hasn't."""
         if not self.touched or not self.lossy: return
@@ -267,6 +268,9 @@ class Static:
         U = self.UU; r = self.r; D = r.mats(ids); on = np.array(list(U.GetDofs(D)), bool); h = U.ndof // 2; nv = r.mesh.nv; F = [float(f[k:k + nv][on[k:k + nv]].sum()) for k in (0, h)]
         if r.axi: return np.array([0.0, F[1], 0.0])
         g = GridFunction(U); g.Set(CF((-(y - at[1] * MM), x - at[0] * MM)), definedon=D); return np.array([*F, float(g.vec.FV().NumPy()[on] @ f[on])])
+
+    def spot(self, ids):      # its middle on the drawing
+        with self.r.drawn(): return self.centre(ids)
 
     def groups(self, ids):
         """What to add up for the force on these regions, as (regions, sign). The force on metal is that on its surface. For an insulator that
@@ -377,7 +381,7 @@ class Static:
     def report(self):
         r = self.r; out, pairs = self.electrodes(); regs = list(r.dom); o = dict(electrodes=out, pairs=pairs, bodies=[]); arr = r.arr
         for g in self.bodies():
-            c = self.centre(g); F = self.pull(g, c); b = dict(regions=g, at=c, Fx=F[0], Fy=F[1], torque=F[2])
+            c = self.centre(g); F = self.pull(g, c); b = dict(regions=g, at=self.spot(g), Fx=F[0], Fy=F[1], torque=F[2])
             if self.swings: q = self.swinging(lambda f: self.total(g, c, f)); b.update(Fxp=float(q[0]), Fyp=float(q[1]), torquep=float(q[2]))
             o["bodies"].append(b)
         try: o["stored"] = self.stored()

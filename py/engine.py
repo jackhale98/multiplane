@@ -5,10 +5,10 @@ Input  : a "job" (plain dict): segments with left/right domains, materials,
 Output : dict with "meta" (JSON-able) and "arrays" (numpy float32/int32).
 
 Solve order: [electric + heat + flow] as ONE coupled Newton system, then structure,
-loaded by the temperature and the fluid traction (one-way). Flow is either in the page (velocity and
+loaded by the temperature and the fluid traction (one-way). Electric and magnetic forces can follow the parts as they move (moving.py). Flow is either in the page (velocity and
 pressure) or through it (settled flow along a channel seen in cross-section), or both in one channel.
 """
-import json, math, time
+import contextlib, json, math, time
 import numpy as np
 from ngsolve import *
 from ngsolve.fem import IntegrationRule
@@ -101,7 +101,7 @@ class DirectSolver:
     NGSolve's own Cholesky silently returns wrong answers for nonsymmetric matrices, so
     no result leaves this class without its residual having been verified."""
     last = None      # whose equations the compiled solver holds now
-    def __init__(self, idx, xy): self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.slow = idx, xy, None, 0.0, 0, None, None, FAST is None
+    def __init__(self, idx, xy): self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.used, self.slow = idx, xy, None, 0.0, 0, None, None, None, FAST is None
 
     def pattern(self, v, c, r):
         """Which stored values matter: free rows and columns, and only where the entry or its mirror image is not zero."""
@@ -110,7 +110,9 @@ class DirectSolver:
         count = lambda k: np.r_[0, np.cumsum(np.bincount(k, minlength=m))].astype(np.int32); ptr = count(i)
         twin = np.empty(len(j), np.int32); j = j.astype(np.int32)
         if FAST.mirror(m, ptr, j, twin) < 0: return False      # needs a symmetric pattern
-        nz = v[pos] != 0; keep = nz | nz[twin] | (i == j); self.pos, self.gone = pos[keep], pos[~keep]; i, j = i[keep], j[keep]
+        nz = v[pos] != 0; keep = nz | nz[twin] | (i == j)
+        if self.used is not None and len(self.used) == len(keep): keep |= self.used      # a mesh that moves fills in what was zero by chance: what counted once keeps counting
+        self.used = keep; self.pos, self.gone = pos[keep], pos[~keep]; i, j = i[keep], j[keep]
         late = np.ones(m, np.uint8); d = i == j; late[i[d & (v[self.pos] != 0)]] = 0; xy = self.xy[self.idx].astype(float)
         return FAST.pattern(m, count(i), j, xy[:, 0].copy(), xy[:, 1].copy(), late) >= 0
 
@@ -206,7 +208,7 @@ def build_mesh(job, scale=1.0):
         for i, d in enumerate(job["domains"], 1): geo.SetDomainMaxH(i, min(h, (d.get("h") or 1e9) * MM * scale))
         for s in sp["segs"]: p = [pt(q) for q in s["pts"]]; geo.Append(["line" if len(p) == 2 else "spline3"] + p, leftdomain=num[s["left"]], rightdomain=num.get(s["right"], 0), bc=s["id"], maxh=big)
         geo.SetMaterial(nd + 1, mg.AIR); geo.SetMaterial(nd + 2, mg.FAR); geo.SetDomainMaxH(nd + 1, big / 2.5)
-        tight = mg.gaps(job, sp); sp["gap"] = min((g for _, g in tight), default=None)
+        tight = sp["tight"] = mg.gaps(job, sp); sp["gap"] = min((g for _, g in tight), default=None)
         for p, g in tight: fine.RestrictH(p[0] * MM, p[1] * MM, 0, max(g / 2, sp["R1"] / 2000) * MM * max(1.0, scale))
         sharp = mg.corners(job, job["mesh"]["h"]) if job["physics"].get("magnetic") else []
         if job["physics"].get("static"):
@@ -229,19 +231,21 @@ def outward(job):
 
 
 class Smooth:
-    """The closest smooth field over some regions: what is drawn, and what the error is judged by."""
-    def __init__(self, ids, dim, mesh, cf, rules=None):
+    """The closest smooth field over some regions: what is drawn, and what the error is judged by. shape: the field lives on parts that have moved."""
+    def __init__(self, ids, dim, mesh, cf, rules=None, shape=None):
+        self.shape = shape; cf = cf if shape is None else [cf[i] * Det(Id(2) - Grad(shape.g)) for i in range(dim)]      # still summed over the shape as drawn
         D = mesh.Materials("|".join(ids)); H = H1(mesh, order=2, definedon=D); u, v = H.TnT(); self.M = BilinearForm(u * v * dx(definedon=D), symmetric=True).Assemble(); self.inv = self.M.mat.Inverse(H.FreeDofs(), inverse="sparsecholesky"); self.f = [LinearForm(cf[i] * v * (dx(definedon=D, intrules=rules) if rules else dx(definedon=D))) for i in range(dim)]; self.g = [GridFunction(H) for _ in range(dim)]; self.again()
     def again(self):
         for f, g in zip(self.f, self.g):
-            f.Assemble(); g.vec.data = self.inv * f.vec; r = f.vec.CreateVector(); r.data = f.vec - self.M.mat * g.vec      # Cholesky is fine here (SPD) but still verified
+            with self.shape or contextlib.nullcontext(): f.Assemble()
+            g.vec.data = self.inv * f.vec; r = f.vec.CreateVector(); r.data = f.vec - self.M.mat * g.vec      # Cholesky is fine here (SPD) but still verified
             if Norm(r) > 1e-8 * max(Norm(f.vec), 1e-300): raise EngineError("internal", "Smoothing failed its residual check.")
 
 
 class Run:
     def __init__(self, job, log=lambda *a: None):
         self.job, self.log, self.t0, self.time = job, log, time.time(), {}; self.clock = None; self.smooth = []; self.brisk = 0.0; self.frozen = False; self.still = None; self.rate = None; self.mp = None      # frozen: one moment of a longer story
-        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0; self.partners = []; self.est = None      # partners: fields that take turns with the temperature
+        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0; self.partners = []; self.est = None; self.shape = self.pair = None      # partners: fields that take turns with the temperature
         self.dom = {d["id"]: d for d in job["domains"]}
         ph = job["physics"]
         kind = lambda k: [d["id"] for d in job["domains"] if d["mat"]["kind"] == k]
@@ -262,6 +266,16 @@ class Run:
         if self.axi or not own: self.w = self.we = 2 * math.pi * x if self.axi else CF(job["thickness"] * MM); return
         self.w = self.mesh.MaterialCF(every, default=job["thickness"] * MM); self.we = self.mesh.BoundaryCF({e: min(every[i] for i in self.edge_sides(e)) for e in self.seg if self.edge_sides(e)}, default=job["thickness"] * MM)
 
+    def bent(self): return self.shape or contextlib.nullcontext()      # inside this, fields are worked out on the shape the parts have taken
+
+    @contextlib.contextmanager
+    def drawn(self):      # and inside this on the shape as drawn again
+        k = self.shape.depth if self.shape else 0
+        if k: self.mesh.UnsetDeformation()
+        try: yield
+        finally: k and self.mesh.SetDeformation(self.shape.g)
+
+    near = 1e-9      # how small the last step of a field solve has to be. Every step about squares the error, so parts that still move get by with less
     def tick(self, k, t): self.time[k] = self.time.get(k, 0) + time.time() - t
 
     def unknowns(self):      # close to the number the solve will have: two per triangle for every quadratic field
@@ -795,6 +809,9 @@ class Run:
         if not self.on["structure"]: return
         if self.beam: return self.solve_beam()
         if self.plate: import plates; return plates.Plate(self).solve()
+        if self.shape and not self.clock:      # asked for once more: from the shape as drawn
+            self.shape = self.pair = None
+            for q in (self.mag, self.est): q and (q.reshape(), q.solve())
         t = time.time(); mesh, w, we = self.mesh, self.w, self.we; ids = self.solids; D = self.mats(ids); T = self.G.get("T"); num = self.clock.value if self.clock else float
         fx, fy, pen = [], [], []
         for b in self.bcs("fixed"): fx += b["edges"]; fy += b["edges"]
@@ -850,11 +867,12 @@ class Run:
         for q in (f, own):
             if self.job["physics"].get("weight") and any(g): q += rho * (g[0] * v[0] + g[1] * v[1]) * w * dx(definedon=D)
         if om and self.axi: f += rho * self.expr(om) * self.expr(om) * x * v[0] * w * dx(definedon=D)
-        def loads(more=True):
+        def loads(more=True, fields=True):
             f.Assemble(); fv = f.vec.FV().NumPy().copy() + pushes()
             if not more: return fv
             if self.on["flow"]: fv += self.fluid_load()
-            for q in (self.mag, self.est): fv += q.load(V) if q else 0
+            with self.bent():
+                for q in (self.mag, self.est) if fields else (): fv += q.load(V) if q else 0
             return fv
         items = [(b["edges"], CF((self.expr(b["ux"]) * MM if b.get("ux") is not None else 0, self.expr(b["uy"]) * MM if b.get("uy") is not None else 0))) for b in self.bcs("displacement")]
         vec = gf.vec.FV().NumPy(); xy1 = dof_xy(H1(mesh, order=2, definedon=D)); S = DirectSolver(np.flatnonzero(free), np.vstack([xy1, xy1]))
@@ -866,11 +884,14 @@ class Run:
             if loose and (not self.clock.inertia or self.clock.settled.get("structure")): raise loose      # with mass of its own a part may move off freely
             self.loaded = True; self.meta["dofsS"] = int(free.sum()); self.tick("setup", t); self.solid = dict(a=a, V=V, free=free, vec=vec, gf=gf, S=S, loads=loads, settle=settle, finish=finish, held=held, grips=grips, own=own, adrift=bool(loose), warmE=warmE, big=big, D=D, w=w)
         else:
-            fv = loads(); self.loadvec = fv.copy(); self.loaded = bool(np.abs(fv).any() or self.bcs("displacement") or T is not None)
+            import moving; follows = moving.wanted(self); fv = loads(); self.loaded = bool(np.abs(fv).any() or self.bcs("displacement") or T is not None)
             if loose:      # a part that floats freely can still vibrate
                 if self.loaded or not (self.job.get("modes") or {}).get("freq"): raise loose
                 self.floating = True
-            self.tick("setup", t); settle(fv); self.meta["residualS"] = S.worst; self.meta["dofsS"] = int(free.sum()); self.Kmat = a.mat; finish(fv)
+            self.tick("setup", t)
+            if follows and not self.floating: first = sum(q.load(V) for q in (self.mag, self.est) if q); self.shape = moving.Shape(self); fv = moving.settle(self, S, a, V, gf, fv - first, first, settle, big, free, grips, held)
+            else: settle(fv)
+            self.loadvec = fv.copy(); self.meta["residualS"] = max(S.worst, self.pair.K.worst if self.pair else 0.0); self.meta["dofsS"] = int(free.sum()); self.Kmat = a.mat; finish(fv)
         Fg = Id(2) + Grad(gf); s2, hz = sigma(gf, Grad(gf))
         if big: J = Det(Fg) * (1 if not self.axi else (1 + gf[0] / x)); s2 = 1 / J * Fg * s2 * Fg.trans; hz = hz * ((1 + gf[0] / x) ** 2 / J if self.axi else 1 / J)
         self.sig = CF((s2[0, 0], s2[1, 1], s2[0, 1], hz)); self.Emod = E; self.numod = nu
@@ -987,7 +1008,7 @@ class Run:
     def gvec(self): return self._gX.vec
 
     # ------------------------------------------------------- post-processing
-    def smoothed(self, ids, dim, cf, rules=None): self.smooth.append(Smooth(ids, dim, self.mesh, cf, rules)); return self.smooth[-1].g
+    def smoothed(self, ids, dim, cf, rules=None, shape=None): self.smooth.append(Smooth(ids, dim, self.mesh, cf, rules, shape)); return self.smooth[-1].g
 
     def recover(self):
         """Smoothed (Zienkiewicz-Zhu) stresses and heat flux per material, plus error estimates."""
@@ -1030,15 +1051,15 @@ class Run:
             for d in self.dom: groups.setdefault(json.dumps([self.dom[d]["mat"], m.magnets.get(d), d in m.J if m.ac else m.J.get(d, 0) != 0, d in m.eddy], sort_keys=True), []).append(d)
             form = lambda a, b: (a * a + b * b) * w * dx(definedon=m.near); et = tot = 0; Rb = []
             for B in parts:
-                r = [(q, self.smoothed(q, 2, B)) for q in [*groups.values(), ["~air"]]]; r = [mesh.MaterialCF({d: g[i] for ids, g in r for d in ids}, default=0) for i in (0, 1)]; Rb.append(r)
-                et = et + np.array(Integrate(form(r[0] - B[0], r[1] - B[1]), mesh, element_wise=True)); tot = tot + Integrate(form(r[0], r[1]), mesh)
+                r = [(q, self.smoothed(q, 2, B, shape=self.shape)) for q in [*groups.values(), ["~air"]]]; r = [mesh.MaterialCF({d: g[i] for ids, g in r for d in ids}, default=0) for i in (0, 1)]; Rb.append(r)
+                with self.bent(): et = et + np.array(Integrate(form(r[0] - B[0], r[1] - B[1]), mesh, element_wise=True)); tot = tot + Integrate(form(r[0], r[1]), mesh)
             self.R["B"] = Rb; self.err["magnetic"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
 
         if self.est:
             m = self.est; form = lambda a, b: m.eps * (a * a + b * b) * w * dx(definedon=m.near); et = tot = 0; Re = []
             for E in m.E:
-                r = [([d], self.smoothed([d], 2, E)) for d in [*m.holds, "~air"]]; r = [mesh.MaterialCF({d: g[i] for ids, g in r for d in ids}, default=0) for i in (0, 1)]; Re.append(r); on_ = mesh.MaterialCF({d: 0 for d in m.metal}, default=1)
-                et = et + np.array(Integrate(form(on_ * (r[0] - E[0]), on_ * (r[1] - E[1])), mesh, element_wise=True)); tot = tot + Integrate(form(r[0], r[1]), mesh)
+                r = [([d], self.smoothed([d], 2, E, shape=self.shape)) for d in [*m.holds, "~air"]]; r = [mesh.MaterialCF({d: g[i] for ids, g in r for d in ids}, default=0) for i in (0, 1)]; Re.append(r); on_ = mesh.MaterialCF({d: 0 for d in m.metal}, default=1)
+                with self.bent(): et = et + np.array(Integrate(form(on_ * (r[0] - E[0]), on_ * (r[1] - E[1])), mesh, element_wise=True)); tot = tot + Integrate(form(r[0], r[1]), mesh)
             self.R["E"] = Re; self.err["static"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
 
     def fields(self):
@@ -1068,6 +1089,7 @@ class Run:
             have, cf = m.demag()
             if have: F["demag"] = (cf, have)
         if self.est: F.update(self.est.views(self.R["E"]))
+        if self.shape: g = self.shape.g; F["gx"], F["gy"] = (g[0], None), (g[1], None)      # how far everything moved, the air too
         return F
 
     def sample(self):
@@ -1081,7 +1103,7 @@ class Run:
 
     def resample(self):
         arr = {"x": self.P[:, 0], "y": self.P[:, 1], "region": self.elreg}
-        V = np.array(self.every(self.mp[2])).reshape(-1, len(self.F))
+        with self.bent(): V = np.array(self.every(self.mp[2])).reshape(-1, len(self.F))
         for i, k in enumerate(self.F): v = V[:, i].copy(); v[~self.lasting[k]] = np.nan; arr[k] = v
         self.arr = arr
 
@@ -1104,7 +1126,8 @@ class Run:
         (much more accurate than integrating gradients). The test function that is 1 along the edge is the sum of
         the vertex basis functions only, so mid-edge dofs must be left out."""
         B = self.bnd(edges); n = specialcf.normal(2)
-        if qty == "mflux": return self.mag.edge_flux(edges)
+        if qty == "mflux":
+            with self.bent(): return self.mag.edge_flux(edges)
         if qty == "flowrate": return Integrate(self.G["u"] * n * self.we * ds(definedon=B), self.mesh)
         if qty in ("Rx", "Ry", "Rz"):
             if self.beam: raise EngineError("probe", "A beam's supports are at its ends, not on this drawing.")
@@ -1143,10 +1166,10 @@ class Run:
             return {"value": v}
         if q in MAGNETIC:
             if not self.mag: raise EngineError("probe", "That quantity isn't being solved for.")
-            return {"value": self.mag.probe(p)}
+            with self.bent(): return {"value": self.mag.probe(p)}
         if q in STATIC:
             if not self.est: raise EngineError("probe", "That quantity isn't being solved for.")
-            return {"value": self.est.probe(p)}
+            with self.bent(): return {"value": self.est.probe(p)}
         if k == "whole": return {"value": self.whole(q, int(p.get("n") or 1))}
         if k == "point":
             if q not in self.F: raise EngineError("probe", "That quantity isn't being solved for.")
@@ -1165,7 +1188,7 @@ class Run:
                     except Exception: continue
                     if name(m) in regs: mip = m; break
             if regs is not None and name(mip) not in regs: raise EngineError("probe", "This quantity doesn't exist in the region at this point.")
-            return {"value": float(cf(mip)), "at": [p["x"], p["y"]]}
+            with self.bent(): return {"value": float(cf(mip)), "at": [p["x"], p["y"]]}
         if k == "edge":
             if p["agg"] == "total": return {"value": float(self.totals(p["edges"], q))}
             i = self.edge_samples(p["edges"], self.F[q][1])        # (segments, 3): start, middle, end
@@ -1192,6 +1215,13 @@ class Run:
         return out
 
     def whole(self, q, n):      # of the whole part: a natural frequency, what it can take before it buckles, or a property of a beam's section
+        if q in ("closed", "eased", "snapf", "snapU", "snapI"):      # how a gap closes
+            f = self.meta.get("follow"); s = (f or {}).get("snap") or {}
+            if not f and not self.shape: raise EngineError("probe", "The pull keeps to the shape as drawn here, so no gap closes.")
+            v = self.shape.closed()[0] if q == "closed" else f.get("eased") if q == "eased" else s.get("times" if q == "snapf" else q[-1], math.inf if s.get("factor") == math.inf else None)
+            if s.get("touch") and q.startswith("snap"): raise EngineError("probe", "The parts meet before the pull runs away from them, so nothing snaps.")
+            if v is None: raise EngineError("probe", f"There is no single {'voltage' if q == 'snapU' else 'current'} here. Measure the room before it snaps shut instead." if q in ("snapU", "snapI") and s else "This can't be read over time." if self.clock else "The snap isn't being looked for.")
+            return float(v)
         m = getattr(self, "modal", None) or {}; s = m.get("section") or {}
         if q == "freq":
             f = m.get("frequencies")
@@ -1235,19 +1265,19 @@ class Run:
         tiny = 1e-6; ir = IntegrationRule(points=[(a * (1 - tiny) + tiny / 3, b * (1 - tiny) + tiny / 3) for a, b in ((1, 0), (0, 1), (0, 0), (.5, .5), (0, .5), (.5, 0))], weights=[1 / 6] * 6)   # a hair inside: u/r is 0/0 on the axis
         rv = np.array(raw(self.mesh.MapToAllElements(ir, VOL))).reshape(-1)
         ids = [d["id"] for d in self.job["domains"]]; D = self.mats(self.solids); mean = Integrate(self.F["svm"][0] * self.w * dx(definedon=D), self.mesh) / Integrate(self.w * dx(definedon=D), self.mesh)
-        out = []; L = max(np.ptp(self.P[:, 0]), np.ptp(self.P[:, 1])); m = v.copy()
+        own = np.repeat(np.isin(self.elreg, [ids.index(d) for d in self.solids]), 6); out = []; L = max(np.ptp(self.P[own, 0]), np.ptp(self.P[own, 1])) if self.open else max(np.ptp(self.P[:, 0]), np.ptp(self.P[:, 1])); m = v.copy()
         # a point below the highest one of the triangles around it can't be a peak: this spares comparing it with every other point
-        T = self.P.reshape(-1, 6, 2); near_ = max(np.hypot(*(T[:, a] - T[:, b]).T).max() for a, b in ((0, 1), (1, 2), (2, 0))) < 0.04 * L
+        T = self.P.reshape(-1, 6, 2); solid_ = np.isin(self.elreg, [ids.index(d) for d in self.solids]); near_ = max(np.hypot(*(T[solid_, a] - T[solid_, b]).T).max() for a, b in ((0, 1), (1, 2), (2, 0))) < 0.04 * L
         if near_:
             _, node = np.unique(np.round(self.P / (self.tolp * 3)).astype(np.int64) @ np.array([1 << 26, 1]), return_inverse=True); node = node.reshape(-1); top = np.zeros(node.max() + 1); np.maximum.at(top, node, np.repeat(v.reshape(-1, 6).max(1), 6)); m[v < 0.9999 * top[node]] = 0
-        o = np.flatnonzero(m > 0); o = o[np.argsort(-v[o], kind="stable")]
+        o = np.flatnonzero(m > 0); o = o[np.argsort(-v[o], kind="stable")]; at = self.P[own]; vo = v[own]; mo = np.flatnonzero(own)      # only where there is stress
         for i in o:
             if m[i] <= 0: continue
-            p = self.P[i]; d = np.hypot(*(self.P - p).T); near = d < 0.04 * L
-            if v[i] < v[near].max() * 0.9999: m[i] = 0; continue
-            same = d < self.tolp * 3; el = i // 6; tri = self.P[el * 6:el * 6 + 3]; size = float(np.max(np.hypot(*(tri - np.roll(tri, 1, 0)).T)))
+            p = self.P[i]; d = np.hypot(*(at - p).T); near = d < 0.04 * L
+            if v[i] < vo[near].max() * 0.9999: m[i] = 0; continue
+            same = np.zeros(len(v), bool); same[mo[d < self.tolp * 3]] = True; el = i // 6; tri = self.P[el * 6:el * 6 + 3]; size = float(np.max(np.hypot(*(tri - np.roll(tri, 1, 0)).T)))
             spread = float((rv[same & (v > 0)].max() - rv[same & (v > 0)].min()) / max(v[i], 1e-300))
-            out.append({"at": p.tolist(), "value": float(v[i]), "ratio": float(v[i] / max(mean, 1e-300)), "jump": spread, "size": size, "region": ids[self.elreg[el]]}); m[near] = 0
+            out.append({"at": p.tolist(), "value": float(v[i]), "ratio": float(v[i] / max(mean, 1e-300)), "jump": spread, "size": size, "region": ids[self.elreg[el]]}); m[mo[near]] = 0
             if len(out) >= n: break
         return out
 
@@ -1383,7 +1413,7 @@ def solve(job, log=lambda *a: None):
         return march.story(r)
     for k in range(passes + 1):
         r.G = {}; r.__dict__.pop("_vr", None); log("solving coupled fields" if any(r.on[a] for a in ("electric", "heat", "flow", "axial")) else "solving")
-        r.mag = r.est = None; r.partners = []; more = []
+        r.mag = r.est = r.shape = r.pair = None; r.partners = []; more = []
         if r.on["magnetic"]:
             import magnetics; r.mag = magnetics.of(r)
             if r.mag.ac: log("solving the alternating field"); r.partners.append(r.mag); r.mag.begin()
@@ -1417,8 +1447,9 @@ def solve(job, log=lambda *a: None):
             else: b, y_ = {}, {}
             r.modal, shapes = {**b, **a}, {**x_, **y_}; r.recover()
     t = time.time(); r.sample(); pr = r.measure()
-    if r.mag: r.meta["magnetic"] = r.mag.report()
-    if r.est: r.meta["static"] = r.est.report()
+    with r.bent():
+        if r.mag: r.meta["magnetic"] = r.mag.report()
+        if r.est: r.meta["static"] = r.est.report()
     near = np.repeat(r.elreg > -2, 6)      # the ring that stands for the rest of space isn't shown
     P = r.P.reshape(-1, 6, 2)[:, :3][r.elreg > -2]; e = np.linalg.norm(P - np.roll(P, 1, 1), axis=2); a = np.abs((P[:, 1, 0] - P[:, 0, 0]) * (P[:, 2, 1] - P[:, 0, 1]) - (P[:, 2, 0] - P[:, 0, 0]) * (P[:, 1, 1] - P[:, 0, 1])) / 2; ql = 4 * math.sqrt(3) * a / (e ** 2).sum(1)
     ranges = {k: [float(np.nanmin(v)), float(np.nanmax(v))] for k, v in r.arr.items() if k not in ("x", "y", "region") and np.isfinite(v).any()}

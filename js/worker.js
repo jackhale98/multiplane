@@ -11,7 +11,7 @@ const ready = (async () => {
   const failed = [];
   const quiet = { messageCallback() {}, errorCallback: m => failed.push(m) }; slow = () => py.loadPackage(['scipy'], quiet); size = () => Math.round((py._module.HEAP8.length + (lin?.size() || 0)) / 1048576);
   await py.loadPackage(await own ? ['ngsolve'] : ['scipy', 'ngsolve'], quiet);
-  await Promise.all(['engine', 'modes', 'magnetics', 'march', 'plates', 'swing', 'charges'].map(async n => py.FS.writeFile(`/home/pyodide/${n}.py`, await (await fetch(new URL(`../py/${n}.py`, import.meta.url))).text())));
+  await Promise.all(['engine', 'modes', 'magnetics', 'march', 'plates', 'swing', 'charges', 'moving'].map(async n => py.FS.writeFile(`/home/pyodide/${n}.py`, await (await fetch(new URL(`../py/${n}.py`, import.meta.url))).text())));
   py.runPython(`
 import json, math, engine, traceback
 def _clean(v):   # JSON has no NaN or infinity

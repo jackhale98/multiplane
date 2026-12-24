@@ -91,7 +91,7 @@ def gaps(job, sp):
     X, N, S = np.vstack(X), np.vstack(N), np.concatenate(S); out = []
     for i in range(0, len(X), 400):
         d = X[None] - X[i:i + 400, None]; r = np.hypot(d[..., 0], d[..., 1]) + 1e-300; face = ((d * N[i:i + 400, None]).sum(2) > .8 * r) & ((d * N[None]).sum(2) < -.8 * r) & (S[None] != S[i:i + 400, None]); r[~face] = 1e300; j = r.argmin(1); g = r[np.arange(len(j)), j]
-        for a in np.flatnonzero(g < .12 * L): out.append(((X[i + a] + X[j[a]]) / 2, float(g[a])))
+        for a in np.flatnonzero(g < .12 * L): out.append(((X[i + a] + X[j[a]]) / 2, float(g[a]))); sp.setdefault("pairs", []).append((X[i + a], X[j[a]]))
     return out
 
 
@@ -343,7 +343,7 @@ class Field:
             if held is None: vec[idx] = S.solve(K.mat, fv) if self.fresh or engine.DirectSolver.last is not S else S.again(fv); self.fresh = False; self.K = K.mat
             else: g = held.pull(vec) - fv; g += (K.mat * gf.vec).Evaluate().FV().NumPy(); vec[idx] -= held.solve(K.mat, g)
             r.tick("linear solve", t); return hist
-        a, push, slope_ = self.a, self.push, self.slope; lin = gf.vec.CreateVector(); E = lambda: a.Energy(gf.vec) + .5 * InnerProduct(gf.vec, (K.mat * gf.vec).Evaluate()) - float(fv @ vec) + (held.energy(vec) if held else 0); now = E() if held is None else None; near = 1e-9 if held is None else 2e-5
+        a, push, slope_ = self.a, self.push, self.slope; lin = gf.vec.CreateVector(); E = lambda: a.Energy(gf.vec) + .5 * InnerProduct(gf.vec, (K.mat * gf.vec).Evaluate()) - float(fv @ vec) + (held.energy(vec) if held else 0); now = E() if held is None else None; near = r.near if held is None else 2e-5
         last = None; careful = False
         for it in range(40):
             t = time.time(); push.Assemble(); lin.data = K.mat * gf.vec; renew = held is None or held.held != held.h or last is not None and last > .2 or careful
@@ -375,9 +375,10 @@ class Field:
         self.ff.Assemble(); r.meta["newtonM"] = self.settle(self.ff.vec.FV().NumPy()); r.meta["residualM"] = self.S.worst
         if not hasattr(self, "B"): self.fields()
         self.fade()
-        if not self.clock: self.coil_data()      # now, while the solver still holds these equations
+        if not self.clock and not self.r.shape: self.coil_data()      # now, while the solver still holds these equations
 
     def fade(self): self.__dict__.pop("_coils", None); self.__dict__.pop("_f", None)
+    def reshape(self): self.lasting = False      # the parts have moved
 
     # -------------------------------------------------------------- over time
     def remembers(self): return bool(self.eddy) or any(c.get("U") is not None for c in self.coils) or bool(self.coils) and any(q["qty"] == "mvolt" for q in self.r.job["probes"])      # the voltage needs to know how fast the field changes
@@ -457,6 +458,9 @@ class Field:
     def centre(self, ids):
         D = self.r.mats(ids); I = lambda c: float(Integrate(c * dx(definedon=D), self.r.mesh)); a = I(CF(1)); return [0.0 if self.r.axi else I(x) / a / MM, I(y) / a / MM]
 
+    def spot(self, ids):      # its middle on the drawing
+        with self.r.drawn(): return self.centre(ids)
+
     def pull(self, ids, at=None):
         """Force and turning moment on whole bodies about a point."""
         U, f = self.nodal(); mesh = self.r.mesh; D = self.r.mats(ids); at = at or self.centre(ids); on = np.array(list(U.GetDofs(D)), bool); h = U.ndof // 2; nv = mesh.nv; F = [float(f[k:k + nv][on[k:k + nv]].sum()) for k in (0, h)]
@@ -486,7 +490,7 @@ class Field:
     def coil_data(self):
         """Of each coil: the flux its turns take up, how that grows with its current, resistance and heat."""
         if hasattr(self, "_coils"): return self._coils
-        r, vec = self.r, self.A.vec.FV().NumPy(); W = [self.winding(c) for c in self.coils]; out = []; T = r.G.get("T"); ready = not self.clock
+        r, vec = self.r, self.A.vec.FV().NumPy(); W = [self.winding(c) for c in self.coils]; out = []; T = r.G.get("T"); ready = not self.clock and not r.shape
         for c, q in zip(self.coils, W):
             ids = [p["region"] for p in c["parts"]]; lone = not r.axi and self.space["open"] and abs(sum(p["way"] for p in c["parts"])) > 0; o = dict(id=c["id"], regions=ids, N=c["N"], I=c["I"])
             if not lone:
@@ -510,7 +514,7 @@ class Field:
 
     def report(self):
         r = self.r; mesh = r.mesh; o = dict(coils=self.coil_data(), bodies=[]); regs = list(r.dom)
-        for g in self.bodies(): c = self.centre(g); F = self.pull(g, c); o["bodies"].append(dict(regions=g, at=c, Fx=F[0], Fy=F[1], torque=F[2]))
+        for g in self.bodies(): c = self.centre(g); F = self.pull(g, c); o["bodies"].append(dict(regions=g, at=self.spot(g), Fx=F[0], Fy=F[1], torque=F[2]))
         ax = 1 if r.axi else 0; F = np.array([[b["Fx"], b["Fy"]] for b in o["bodies"]]).reshape(-1, 2)[:, ax:]; free = len(F) > 1 and not any(self.outside) and not self.adrift() and all(L["way"] == "axis" for L in self.space["lines"]); o["balance"] = float(np.linalg.norm(F.sum(0)) / max(np.linalg.norm(F, axis=1).max(), .05 * abs(self.stored()) / (self.space["R1"] * MM), 1e-300)) if free else None      # what the parts do to each other has to cancel
         o["space"] = dict(c=[float(q) for q in self.space["c"]], R1=self.space["R1"]); o["stored"] = None if self.adrift() or any(self.outside) else self.stored(); o["net"] = self.net if self.loose else 0.0; o["mirrors"] = [L["way"] for L in self.space["lines"] if L["way"] != "axis"]; at = lambda d: np.flatnonzero(np.repeat(r.elreg == regs.index(d), 6))
         o["gap"] = self.space.get("gap"); share = lambda d, q, top: float((r.arr[q][at(d)].reshape(-1, 6).mean(1) > top) @ self.size(d) / self.size(d).sum())

@@ -95,6 +95,8 @@ export const MIRROR = { along: 'runs along it', across: 'crosses it squarely' },
 // A mirror line serves both kinds of field. Everything else belongs to one kind of physics
 export const phyOf = (kind, ph) => kind === 'mirror' && ph.static && !ph.magnetic ? 'static' : CONDITIONS[kind][0];
 export const serves = (kind, ph) => !!ph[phyOf(kind, ph)];
+// the pull of a field follows the parts as they move, unless told not to. A plate or the section of a beam has no gap to close
+export const couples = m => !!m.physics.structure && !!(m.physics.static || m.physics.magnetic) && !['beam', 'plate'].includes(m.physics.mode), follows = m => couples(m) && m.physics.follow !== false;
 export const wired = kind => kind === 'electrode' || kind === 'foil', loaded = kind => kind === 'charge' || kind === 'film';      // what holds a voltage, what holds charge in place
 // These also work on a single point. A shared force is split equally between its points.
 export const DRIVE = { speed: ['U', 'Speed'], rate: ['Q', 'Flow rate'], drop: ['G', 'Pressure drop'] };      // what sets the flow along a channel
@@ -129,12 +131,14 @@ export const WIRED = {      // of an electrode, or of metal that isn't wired up
 };
 export const WHOLE = {      // of the part or beam as a whole
   freq: ['Natural frequency', 'Hz', 1, 'structure'], factor: ['Buckling factor', '×', 1, 'structure'], pcr: ['Push at buckling', 'kN', 1e-3, 'structure', 'beam'], weight: ['Weight', 'kg', 1, 'structure'], area: ['Section area', 'mm²', 1e6, 'structure', 'beam'], I1: ['Second moment, strongest way', 'cm⁴', 1e8, 'structure', 'beam'], I2: ['Second moment, weakest way', 'cm⁴', 1e8, 'structure', 'beam'], Jt: ['Twisting constant', 'cm⁴', 1e8, 'structure', 'beam'], mstored: ['Energy in the magnetic field', 'J', 1, 'magnetic'], estored: ['Energy in the electric field', 'mJ', 1e3, 'static'],
+  closed: ['Share of the gap closed', '%', 100, 'structure', 'gap'], eased: ['Stiffness the pull takes', '%', 100, 'structure', 'snap'], snapU: ['Voltage that snaps it shut', 'V', 1, 'static', 'snap'], snapI: ['Current that snaps it shut', 'A', 1, 'magnetic', 'snap'], snapf: ['Room before it snaps shut', '×', 1, 'structure', 'snap'],
 };
 export const OWN = { ...CHANNEL, ...PULL, ...WOUND, ...PUSH, ...WIRED };      // totals of whole regions
 // a number with the prefix that suits it, or that suits the largest of its kind: [number, unit, scale]
 export const si = (v, u, top = Math.abs(v)) => { const P = [[1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'], [1e-15, 'f']], [s, p] = P.find(q => top >= q[0] * .9995) || (top ? P.at(-1) : P[2]); return [v / s, p + u, s]; };
 export const newton = f => { const [v, u] = f >= .01 && f < 1e3 ? [f, 'N'] : si(f, 'N'); return [fmt(v, 3), u]; };
-export const fits = (need, m) => need === 'timed' ? !!m.time?.on || swinging(m.physics) : need === 'swing' ? swinging(m.physics) : need === 'plate' ? m.physics.mode === 'plate' : true;      // can this be measured here
+export const fits = (need, m) => need === 'timed' ? !!m.time?.on || swinging(m.physics) : need === 'swing' ? swinging(m.physics) : need === 'plate' ? m.physics.mode === 'plate' : need === 'gap' ? follows(m) : need === 'snap' ? follows(m) && !m.time?.on : true;      // can this be measured here
+export const SNAPS = { snapU: 1, snapI: 1, snapf: 1 };      // these need a search for the point where a gap snaps shut
 export const QTY = { ...FIELDS, ...TOTALS, ...OWN, ...WHOLE };
 // what a field is called depends on what is out of the page
 export const nameOf = (k, mode) => mode === 'axi' && k === 'szz' ? 'Hoop stress' : mode === 'plate' && { sxx: 'Stress in x, front', syy: 'Stress in y, front', sxy: 'Shear stress, front' }[k] || mode === 'beam' && { szz: 'Stress along the beam', umag: 'Section squash', ux: 'Section squash sideways', uy: 'Section squash up' }[k] || QTY[k][0];

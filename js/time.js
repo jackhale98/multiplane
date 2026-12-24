@@ -1,6 +1,6 @@
 // Change over time: how a load varies, the instants the solver has to hit, and what a measurement says about a whole run.
 import { bind, value, ExprError } from './expr.js';
-export const UNITS = { ms: [1e-3, 'milliseconds'], s: [1, 'seconds'], min: [60, 'minutes'], h: [3600, 'hours'] };
+export const UNITS = { µs: [1e-6, 'microseconds'], ms: [1e-3, 'milliseconds'], s: [1, 'seconds'], min: [60, 'minutes'], h: [3600, 'hours'] };
 // How a load can vary. Fields are [key, label, unit, default, optional]; "time" stands for the unit the project counts in.
 export const SIGNALS = {
   steady: ['Stays the same', []],

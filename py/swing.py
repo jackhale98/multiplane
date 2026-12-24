@@ -445,6 +445,8 @@ class Swing(Field):
         self.k = None; self._fs = {}; self.fade(); self.__dict__.pop("mean", None); self.__dict__.pop("_m", None); self.at()
 
     def solve(self): self.begin(); self.heed(); self.meet(True); self.check() if not self.clock else None
+    def reshape(self):      # the parts have moved
+        self.Kf.Assemble(); self.kv = np.asarray(self.Kf.mat.CSR()[0]); self.mem.weigh(); self.mv = np.asarray(self.mem.M.mat.CSR()[0]); self.solved = None; self.off = max(self.off, 1e-9)      # the equations worked out last are close to these, but not the same
 
     def follow(self):
         """After a heat solve: whether the field had to change with the temperatures. Not much more than a dozen rounds are ever needed."""
@@ -578,7 +580,7 @@ class Swing(Field):
     def report(self):
         o = super().report(); ax = 1 if self.r.axi else 0
         for b in o["bodies"]:
-            q = self.peak(self.moments(lambda: Field.pull(self, b["regions"], b["at"]))); b["Fxp"], b["Fyp"], b["torquep"] = (float(k) for k in q)
+            q = self.peak(self.moments(lambda: Field.pull(self, b["regions"]))); b["Fxp"], b["Fyp"], b["torquep"] = (float(k) for k in q)
         ins = [c.get("power") for c in o["coils"]]; loss = sum(c.get("loss", 0.0) + self.rx(c["id"]) * c["I"] ** 2 for c in o["coils"]); held = self.eddy_loss([d for d in self.eddy if d not in self.J]); o["swing"] = dict(f=self.om / 2 / math.pi, induced=held, steady=self.m == 3)
         if self.tuned: o["swing"]["real"] = dict(runs=len(self.tunes), even=self.tuned["even"], gap=self.real.gap)
         if self.om and ins and all(q is not None for q in ins) and not any(self.out_.ravel()) and not any(c.get("bare") for c in o["coils"]): o["swing"].update(drawn=float(sum(ins)), lost=float(loss + held))

@@ -35,6 +35,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `py/engine.py` | The physics, written for NGSolve |
 | `py/magnetics.py`, `py/swing.py` | Magnetic fields, the open space around the part, and alternating currents |
 | `py/charges.py`, `js/statics.js`, `js/lines.js` | Electric fields of electrodes and charge, their panels, and their field lines |
+| `py/moving.py`, `js/gaps.js` | Parts that move in the field that pulls on them, and the point where a gap snaps shut |
 | `py/march.py`, `js/time.js`, `js/clock.js` | Steps through time, how a load varies, and the time bar |
 | `py/plates.py`, `js/sheet.js`, `js/tilt.js` | Plates that bend out of the page, and the tilted view of them |
 | `py/modes.py`, `js/shapes.js` | Natural frequencies and buckling, and how they are named and drawn |
@@ -117,6 +118,17 @@ Results are the field with its field lines and lines of equal voltage, the charg
 
 Checked against closed-form answers for cables, parallel wires, spheres, insulators and metal in a field, floating metal and alternating voltages. Charge, capacitance and energy mostly come within 0.1%, the highest field at a surface and small forces within 1.5%. A bushing with sheds and a loose metal ring was also solved in GetDP, an independent program: charges and voltages agree within 0.4%, and the field beside a shed within 1%. A cable that carries a current and a voltage at once gives the exact temperature within 0.01%.
 
+## Gaps that close
+
+When a magnet or a voltage pulls a part closer, the gap shrinks and the pull grows. With Structure on, the pull follows the parts: the field is worked out again for the shape they have moved to, until pull and stiffness balance. This holds for coils, magnets, saturating steel and electrodes, steady or alternating, in long parts, flat parts and round ones.
+
+- **How close it is**: how much of the gap has closed, and how much of the part's stiffness the pull takes away. At 100% the gap snaps shut.
+- **Find where it snaps shut** looks for the voltage or current at which nothing holds the parts apart any more. If you go past it, the solver says so and names the limit. Use it as a measurement in sweeps and optimisation.
+- **Over time**, loads that change slowly are followed from balance to balance. With mass on, a part swings in the field that pulls it, and can snap at a lower voltage than it would if the voltage rose slowly. The run ends where the gap closes.
+- **Natural frequencies** drop as the pull grows, and that is included.
+
+Checked against the same parts drawn in their moved place, which uses none of this: movements agree within 0.1%, and the voltage or current at the snap within 0.1%. That includes round plates, a saturating core, alternating current, and a pressure that helps to close the gap. Thin beams pulled by a voltage come within 0.8% of beam theory. A plate that is switched on at once snaps at 91.80% of the slow voltage, where a single mass on a spring gives 91.86%.
+
 ## Change over time
 
 Choose *Over time* in Set up, say how long to follow it, and choose how each load changes: it ramps, is on for a while, goes on and off, swings back and forth, or follows a table you paste. A formula can also use `t`, the time in seconds.
@@ -124,7 +136,7 @@ Choose *Over time* in Set up, say how long to follow it, and choose how each loa
 - **Heat**: how fast a part warms up and cools down, with heat capacity, moving fluid and radiation.
 - **Flow**: starting, stopping and swirling flow in the page.
 - **Stress**: follows the temperature, the flow and the magnetic pull at every moment. Switch mass on and the part also swings and rings, with damping you choose.
-- **Electrostatics**: voltages and charge that change. The field follows at once, and the pull goes into the movement.
+- **Electrostatics**: voltages and charge that change. The field follows at once, and the pull goes into the movement. See [Gaps that close](#gaps-that-close).
 - **Electric and magnetic**: currents that a changing field drives through solid metal, the push and heat they make, and coils fed with a voltage.
 
 Each physics starts from rest or from its settled state. The result is a time bar you can play or drag, a chart of every measurement, and one figure for the whole run, such as the highest value and when it came. The solver chooses its own time steps and lands on every switch. The mesh check also repeats the run with shorter steps.
@@ -154,6 +166,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/overtime.py` | Change over time: textbook answers, runs that must settle to the steady answer, and induced currents in GetDP (needs `getdp`). The swirl test takes two minutes. Add part of a test's name to run only that |
 | `python3 test/swings.py` | Alternating currents: closed-form answers, and runs that follow every swing. Add part of a test's name to run only that |
 | `python3 test/statics.py` | Electrostatics: textbook answers, a current and a voltage at once, and a bushing in GetDP (needs `getdp`). Add part of a test's name to run only that |
+| `python3 test/gaps.py` | Gaps that close: the same parts drawn in their moved place, beam theory, and a mass on a spring. Add part of a test's name to run only that |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`) |
 
 The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The two browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
@@ -161,8 +174,9 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 ## Limits
 
 - Over time: flow through the page is settled from the start and doesn't change; the part around it warms and cools. Beams, frequencies and buckling have no time in them.
-- Magnetics: no iron loss from laminations, steel doesn't lose its magnetism when very hot (above about 770 °C for plain steel), and nothing that moves through the field. Iron keeps no magnetism of its own, and magnets are taken as linear. A flat part is treated as a slice of a long one, so the field that spreads at its two faces is left out. Current from the electric physics makes no magnetic field; use a coil.
-- Electrostatics: metal is a perfect conductor and insulators don't leak, so charge doesn't creep through or along them over time. Forces belong to the shape as drawn: when parts move a good part of the gap between them, the real pull is larger, and the app says so. Sparks and corona are not modelled.
+- Magnetics: no iron loss from laminations, steel doesn't lose its magnetism when very hot (above about 770 °C for plain steel), and no currents from moving through the field. Iron keeps no magnetism of its own, and magnets are taken as linear. A flat part is treated as a slice of a long one, so the field that spreads at its two faces is left out. Current from the electric physics makes no magnetic field; use a coil.
+- Electrostatics: metal is a perfect conductor and insulators don't leak, so charge doesn't creep through or along them over time. Sparks and corona are not modelled.
+- Gaps that close: what happens once parts touch is not modelled. The pull keeps to the shape as drawn when currents build up in solid metal over time, when a coil is fed with a voltage over time, and when solid steel is followed through its real swings. The app says so if the parts then move a good part of the gap. A moving part doesn't induce currents or voltage by moving.
 - Incompressible flow, and smooth (laminar) when it runs in the page. No rough walls, boiling or free surfaces.
 - Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
 - Plates are flat to begin with: no curved shells, folds or one-sided ribs. Magnetics and electrostatics don't work on them.

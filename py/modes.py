@@ -114,7 +114,10 @@ def in_page(r, freq, buck, count):
         if buck: out["buckling"] = [dict(value=float(1 / m[i]), shape=X[:, i]) for i in ok[:count]]
     if freq:
         s = 1e-4 * r.maxprop("E") / max(r.maxprop("rho"), 1e-30) / np.ptp(xy[idx], 0).max() ** 2; use = factor is not None and factor > 1      # a tiny shift keeps the equations solvable for a part that floats freely or nearly so
-        combine(room.mat, [(1, r.Kmat), (s, M)] + ([(1, G)] if use else [])); room.new = True; more = r.floating and 3 * len(r.bodies(r.solids)); m, X = lowest(room.solve, Ms, st, count + 1 + more, tol=1e-8); lam = 1 / m - s; keep = np.flatnonzero(lam > 1e-3 * s)[:count]; one = np.zeros((2, V.ndof))
+        combine(room.mat, [(1, r.Kmat), (s, M)] + ([(1, G)] if use else [])); room.new = True; more = r.floating and 3 * len(r.bodies(r.solids)); m, X = lowest(room.solve, Ms, st, count + 1 + more, tol=1e-8); lam = 1 / m - s
+        if r.pair and not r.floating:      # the pull of a field grows as the part moves towards it, which makes it swing more slowly
+            import moving; X = X / np.sqrt(np.einsum("ij,ij->j", X, Ms(X))); lam, Y = np.linalg.eigh(np.diag(lam) - moving.slower(r, np.column_stack([spread(z, idx, V.ndof) for z in X.T]))); X = X @ Y; out["pulled"] = True
+        keep = np.flatnonzero(lam > 1e-3 * s)[:count]; one = np.zeros((2, V.ndof))
         for k in (0, 1): one[k, k * h:k * h + r.mesh.nv] = 1
         E = one[:, idx]; full = Sparse(M, np.arange(V.ndof)); mass = float(one[0] @ full(one[0][:, None])[:, 0]); part = lambda q: [float(a) ** 2 / mass for a in one @ full(spread(q["shape"], idx, V.ndof)[:, None])[:, 0]]
         out["frequencies"] = [dict(value=math.sqrt(lam[i]) / 2 / math.pi, shape=X[:, i] / math.sqrt(X[:, i] @ Ms(X[:, [i]])[:, 0])) for i in keep]; out["counted"] = "loads" if use or r.big and r.loaded else "beyond" if factor is not None else "none"
