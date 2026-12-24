@@ -72,7 +72,7 @@ def _radiator():
     return lo
 def lid():        # driven cavity, Re = 100
     s = [(n, q, 1, 0, 28) for n, q in (("bot", [[0, 0], [1000, 0]]), ("right", [[1000, 0], [1000, 1000]]), ("top", [[1000, 1000], [0, 1000]]), ("left", [[0, 1000], [0, 0]]))]
-    return job(s, [("f", mat("fluid", rho=1.0, mu=0.01))], [dict(kind="movingwall", edges=["top"], U=-1.0)], [P("u", "point", "vx", x=500, y=458.1), P("v", "point", "vy", x=237.0, y=500)], h=50, physics=dict(flow=True))
+    return job(s, [("f", mat("fluid", rho=1.0, mu=0.01))], [dict(kind="movingwall", edges=["top"], U=1.0)], [P("u", "point", "vx", x=500, y=458.1), P("v", "point", "vy", x=237.0, y=500)], h=50, physics=dict(flow=True))
 def halfchannel():
     s = poly([[0, 0], [100, 0], [100, 5], [0, 5]], ["wall", "out", "mid", "in"])
     return job(s, [("f", mat("fluid", rho=1000.0, mu=0.1))], [dict(kind="inlet", edges=["in"], U=0.1, profile="developed"), dict(kind="outlet", edges=["out"], p=0), dict(kind="slip", edges=["mid"])], [P("dp", "edge", "p", agg="avg", edges=["in"]), P("um", "edge", "vx", agg="avg", edges=["mid"])], h=2.5, physics=dict(flow=True))

@@ -9,6 +9,7 @@ Object.assign(I, {
   circle: '<circle cx="12" cy="12" r="8"/><path d="M12 9.500v5M9.5 12h5"/>',
   arc: '<path d="M4 18A14 14 0 0 1 18 4"/>' + dot(4, 18) + dot(18, 4) + dot(8, 8),
   dim: '<path d="M4 5v14M20 5v14M4.5 12h15"/><path d="M4.5 12 8 10.300v3.400ZM19.5 12 16 10.300v3.400Z" fill="currentColor"/>',
+  origin: '<circle cx="12" cy="12" r="6"/><path d="M12 12V6a6 6 0 0 1 6 6ZM12 12v6a6 6 0 0 1-6-6Z" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
   fillet: '<path d="M4 20V13A9 9 0 0 1 13 4h7"/><path d="M4 9.500V4h5.5" stroke-dasharray="1.5 2"/>',
   structure: '<path d="M12 2v8M9.5 7 12 10.2 14.5 7"/><path d="M12 11 6 19h12Z"/><path d="M4 19h16M6 22l2-3M11 22l2-3M16 22l2-3"/>',
   heat: '<path d="M4 20h16"/><path d="M7 16c-2-3 2-4 0-7s1-4 0-6M12 16c-2-3 2-4 0-7s1-4 0-6M17 16c-2-3 2-4 0-7s1-4 0-6"/>',

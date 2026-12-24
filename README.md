@@ -34,6 +34,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `node test/sketch.test.mjs` | Constraints, regions, splitting, fillets |
 | `python3 test/validate.py` | Published and closed-form answers, native NGSolve |
 | `node test/browser-bench.mjs` | The same answers inside Chromium |
+| `python3 test/systems.py` | Thirteen systems unlike the examples: several solids, several fluids, separate bodies. Known answers, and heat and force balances |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node (needs `ccx`) |
 
 The Python tests need `pip install ngsolve`. The browser test also needs Playwright, found through `NODE_PATH`, and `PY` set to the Python that has NGSolve.
@@ -46,3 +47,7 @@ The Python tests need `pip install ngsolve`. The browser test also needs Playwri
 - Flow and heat push on the structure, but the moving structure does not change the flow.
 - CalculiX is export only. It models a thin plate as a 3D slab, so an exported plate can show peaks a few percent different from the ones here. The gap shrinks with thinner plates and finer meshes.
 - Stresses at sharp inside corners have no true value. The app marks them; round the corner or measure away from it.
+
+## Licence
+
+Multiplane's own code is under the [MIT License](LICENSE). Everything in `vendor/`, the typeface in `assets/` and a few icons keep their own licences, listed in [`licences.html`](licences.html).

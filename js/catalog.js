@@ -36,7 +36,7 @@ export const CONDITIONS = {
   inlet: ['flow', 'Inlet', 'Fluid enters here at this average speed.', [['U', 'Average speed', 'm/s', 1, '0.1', []], ['T', 'Temperature', '°C', 1, '20', []]]],
   outlet: ['flow', 'Outlet', 'Fluid can leave here.', [['p', 'Pressure', 'Pa', 1, '0', []]]],
   slip: ['flow', 'Symmetry / no friction', 'Fluid slides along this edge freely. Use it for a symmetry line.', []],
-  movingwall: ['flow', 'Moving wall', 'The wall slides along itself.', [['U', 'Speed', 'm/s', 1, '0.1', []]]],
+  movingwall: ['flow', 'Moving wall', 'The wall slides along itself: to the right, or upwards if it is vertical. A round wall turns anticlockwise. Use a minus sign for the other way.', [['U', 'Speed', 'm/s', 1, '0.1', []]]],
   voltage: ['electric', 'Voltage', 'Keeps the edge at this voltage.', [['V', 'Voltage', 'V', 1, '0', []]]],
   current: ['electric', 'Current', 'A total current entering through the edge.', [['I', 'Current', 'A', 1, '100', []]]],
 };
