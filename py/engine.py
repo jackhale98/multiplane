@@ -160,7 +160,7 @@ def dof_xy(space):
 
 # ------------------------------------------------------------------- the model
 def build_mesh(job, scale=1.0):
-    geo = SplineGeometry(); idx = {}
+    geo = SplineGeometry(); idx = {}; fine = ngm.MeshingParameters()
     h = job["mesh"]["h"] * MM * scale
     def pt(p, hp=None):
         k = (round(p[0], 7), round(p[1], 7))
@@ -172,7 +172,9 @@ def build_mesh(job, scale=1.0):
     for i, d in enumerate(job["domains"], 1):
         geo.SetMaterial(i, d["id"])
         if d.get("h"): geo.SetDomainMaxH(i, min(h, d["h"] * MM * scale))
-    m = geo.GenerateMesh(maxh=h, grading=job["mesh"].get("grading", 0.3)); m.SetGeometry(geo)
+    for b in job["bcs"]:      # small triangles where a single point is pushed or held
+        for p in b.get("points", []): fine.RestrictH(p[0] * MM, p[1] * MM, 0, h / 8)
+    m = geo.GenerateMesh(mp=fine, maxh=h, grading=job["mesh"].get("grading", 0.3)); m.SetGeometry(geo)
     mesh = Mesh(m); mesh.Curve(2); mesh._geo = geo
     return mesh
 
@@ -209,6 +211,7 @@ class Run:
     # helpers -------------------------------------------------------------
     def bcs(self, kind): return [b for b in self.job["bcs"] if b["kind"] == kind and b["edges"]]
     def bnd(self, edges): return self.mesh.Boundaries("|".join(edges) if edges else "__none__")
+    def points_of(self, *kinds): return [b for b in self.job["bcs"] if b["kind"] in kinds and b.get("points")]
     def edges_of(self, kind): return [e for b in self.bcs(kind) for e in b["edges"]]
     def mats(self, ids): return self.mesh.Materials("|".join(ids) if ids else "__none__")
     def expr(self, a, T=None, **more):
@@ -502,6 +505,21 @@ class Run:
     def on_axis(self, e): return all(abs(p[0]) < 1e-9 for s in self.seg[e] for p in s["pts"])
 
     # -------------------------------------------------------------- structure
+    def number(self, a, p):      # a formula in x and y (mm), worked out at one point
+        v = ev(a, {"x": float(p[0]), "y": float(p[1])}); return v if isinstance(v, float) else float(CF(v)(self.mesh(*self._mid())))
+    def at_point(self, p, V):
+        """The solid triangle around a point (a corner, a spot on an edge or inside), as (numbers, values) of its shape functions there."""
+        if not hasattr(self, "_tri") or self._tri[0] is not V:
+            E = [e for e in self.mesh.Elements(VOL) if e.mat in self.solids]; P = np.array([v.point for v in self.mesh.vertices])
+            self._tri = (V, [e.nr for e in E], P[np.array([[v.nr for v in e.vertices] for e in E])])
+        X = np.array(p, float) * MM; _, nr, C = self._tri; d1, d2, r = C[:, 0] - C[:, 2], C[:, 1] - C[:, 2], X - C[:, 2]; det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+        a, b = (r[:, 0] * d2[:, 1] - r[:, 1] * d2[:, 0]) / det, (d1[:, 0] * r[:, 1] - d1[:, 1] * r[:, 0]) / det; low = np.minimum(np.minimum(a, b), 1 - a - b); i = int(np.argmax(low))
+        if low[i] < -0.3: raise EngineError("point", "The point isn't on a solid part.", at=[float(p[0]), float(p[1])])
+        ei = ElementId(VOL, nr[i]); t = self.mesh.GetTrafo(ei); q = np.array([a[i], b[i]])
+        for _ in range(4):      # curved triangles
+            m = t(float(q[0]), float(q[1])); q = q + np.linalg.solve(np.array(m.jacobi).reshape(2, 2), X - np.array(m.point).reshape(-1)[:2])
+        q = np.clip(q, 0, 1); q = q / max(1.0, q.sum()); W = V.components[0]; return np.array(W.GetDofNrs(ei)), np.array(W.GetFE(ei).CalcShape(float(q[0]), float(q[1])))
+
     def solve_structure(self):
         if not self.on["structure"]: return
         t = time.time(); mesh, w = self.mesh, self.w; ids = self.solids; D = self.mats(ids); T = self.G.get("T")
@@ -516,7 +534,12 @@ class Run:
         sol = lambda es: [e for e in es if self.edge_sides(e) & set(ids)]
         fx, fy, pen = sol(fx), sol(fy), sol(pen)
         V = VectorH1(mesh, order=2, definedon=D, dirichletx="|".join(fx) or "__none__", dirichlety="|".join(fy) or "__none__")
-        self.V = V; free = np.array(list(V.FreeDofs()), bool); gf = GridFunction(V); self.G["d"] = gf
+        self.V = V; free = np.array(list(V.FreeDofs()), bool); gf = GridFunction(V); self.G["d"] = gf; h_ = V.ndof // 2; self.held = []      # held points: a spring far stiffer than the part
+        for b in self.points_of("fixed", "displacement"):
+            for p in b["points"]:
+                n_, s_ = self.at_point(p, V); K = 1e5 * self.maxprop("E") * (2 * math.pi * max(abs(p[0]) * MM, self.tolp * MM * 1e3) if self.axi else self.job["thickness"] * MM)
+                for k, g_ in enumerate((0.0, 0.0) if b["kind"] == "fixed" else (b.get("ux"), b.get("uy"))):
+                    if g_ is not None: self.held.append((b["id"], p, k, n_ + k * h_, s_, K, self.number(g_, p) * MM if b["kind"] == "displacement" else 0.0))
         self.check_supports(V, free, pen)
         E, nu = self.prop("E", T), self.prop("nu", T); Tref = float(self.job.get("Tref", 20))
         self.dT = (T - Tref) if T is not None else CF(0); al = self.prop("alpha", T)
@@ -543,11 +566,16 @@ class Run:
         for b in self.bcs("traction"): f += (self.expr(b["tx"]) * v[0] + self.expr(b["ty"]) * v[1]) * w * ds(definedon=self.bnd(b["edges"]))
         for b in self.bcs("force"):
             A = self.edge_len(b["edges"]); f += (self.expr(b["Fx"]) * v[0] + self.expr(b["Fy"]) * v[1]) / A * w * ds(definedon=self.bnd(b["edges"]))
+        push = np.zeros(V.ndof)
+        for b in self.points_of("force"):      # the total, shared equally by its points
+            for p in b["points"]:
+                n_, s_ = self.at_point(p, V)
+                for k, F_ in enumerate((b["Fx"], b["Fy"])): push[n_ + k * h_] += float(F_) / len(b["points"]) * s_
         g = self.job.get("gravity", (0, 0)); rho = self.prop("rho")
         if self.job["physics"].get("weight") and any(g): f += rho * (g[0] * v[0] + g[1] * v[1]) * w * dx(definedon=D)
         om = self.job.get("omega")
         if om and self.axi: f += rho * om * om * x * v[0] * w * dx(definedon=D)
-        f.Assemble(); fv = f.vec.FV().NumPy()
+        f.Assemble(); fv = f.vec.FV().NumPy(); fv += push
         if self.on["flow"]: fv += self.fluid_load()
         self.loadvec = fv.copy()
         items = [(b["edges"], CF((self.expr(b["ux"]) * MM if b.get("ux") is not None else 0, self.expr(b["uy"]) * MM if b.get("uy") is not None else 0))) for b in self.bcs("displacement")]
@@ -562,7 +590,12 @@ class Run:
             try:
                 for it in range(25):
                     t = time.time(); a.Apply(gf.vec, res); a.AssembleLinearization(gf.vec); self.tick("assemble", t)
-                    r = res.FV().NumPy() - fv * tgt; t = time.time(); d = S.solve(a.mat, r); self.tick("linear solve", t); vec[S.idx] -= d
+                    r = res.FV().NumPy() - fv * tgt
+                    for _, _, _, n_, s_, K, g_ in self.held:
+                        r[n_] += K * (s_ @ vec[n_] - g_ * tgt) * s_
+                        for i_, a_ in zip(n_, s_):
+                            for j_, b_ in zip(n_, s_): a.mat[int(i_), int(j_)] = a.mat[int(i_), int(j_)] + K * a_ * b_
+                    t = time.time(); d = S.solve(a.mat, r); self.tick("linear solve", t); vec[S.idx] -= d
                     e = np.abs(d).max() / max(np.abs(vec).max(), 1e-30); hist.append(float(e))
                     if not np.isfinite(e): raise FloatingPointError
                     if not big or e < 1e-9: break
@@ -573,7 +606,8 @@ class Run:
                 vec[:] = good; st *= 0.4
                 if st < 0.01: raise EngineError("buckled", f"The structure became unstable at {100*lv:.0f}% of the load. It has probably buckled.")
         self.meta["residualS"] = S.worst; self.meta["dofsS"] = int(free.sum())
-        a.Apply(gf.vec, res); self.reaction = res.FV().NumPy() - fv; self.sfree = free
+        a.Apply(gf.vec, res); self.reaction = res.FV().NumPy() - fv; self.sfree = free; self.grip = {}
+        for id_, p, k, n_, s_, K, g_ in self.held: self.grip.setdefault(id_, [0.0, 0.0])[k] -= K * float(s_ @ vec[n_] - g_)
         Fg = Id(2) + Grad(gf); s2, hz = sigma(gf, Grad(gf))
         if big: J = Det(Fg) * (1 if not self.axi else (1 + gf[0] / x)); s2 = 1 / J * Fg * s2 * Fg.trans; hz = hz * ((1 + gf[0] / x) ** 2 / J if self.axi else 1 / J)
         self.sig = CF((s2[0, 0], s2[1, 1], s2[0, 1], hz)); self.Emod = E; self.numod = nu
@@ -595,6 +629,8 @@ class Run:
             for d in (0, 1):
                 k = I[~free[d * n1 + I]]; q = pts[k]
                 rows.append(np.c_[np.full(len(k), d == 0), np.full(len(k), d == 1), (-(q[:, 1] - o[1]) if d == 0 else (q[:, 0] - o[0])) / L])
+            for _, p, d, n_, _, _, _ in self.held:
+                if set((n_ - d * n1).tolist()) & set(I.tolist()): q = np.array(p) * MM; rows.append(np.array([[d == 0, d == 1, (-(q[1] - o[1]) if d == 0 else (q[0] - o[0])) / L]], float))
             for e in pen + springs:
                 vs = {v.nr for el in self.mesh.Elements(BND) if el.mat == e for v in el.vertices} & set(I.tolist())
                 for v_ in vs: rows.append(np.array([[1, 0, -(pts[v_][1] - o[1]) / L], [0, 1, (pts[v_][0] - o[0]) / L]]) if e in springs else np.zeros((0, 3)))
@@ -807,7 +843,8 @@ class Run:
                 out["heat"]["carriedOut"] = float(c)
         if self.on["structure"]:
             h = self.V.ndof // 2; nv = self.mesh.nv; ap = [float(self.loadvec[a:a + nv].sum()) for a in (0, h)]; re = [float(self.reaction[a:a + nv][~self.sfree[a:a + nv]].sum()) for a in (0, h)]
-            out["force"] = {"applied": ap, "reaction": re}
+            out["force"] = {"applied": ap, "reaction": [r_ + sum(q[k] for q in self.grip.values()) for k, r_ in enumerate(re)]}
+            if self.grip: out["points"] = self.grip
         if self.on["flow"]:
             n = specialcf.normal(2); g = lambda k: float(Integrate(self.G["u"] * n * self.w * ds(definedon=self.bnd(self.edges_of(k))), self.mesh)) if self.edges_of(k) else 0.0
             i, o = g("inlet"), g("outlet"); out["flow"] = {"in": -i, "out": o}
@@ -862,6 +899,8 @@ class Run:
                 done.add(d)
                 for k in (0, 1):
                     if not self.sfree[k * h + d]: o.append(f"{num[d]}, {k+1}, {k+1}, {dv[e, j, k]/MM:.9g}")
+        for _, p, k, _, _, _, g_ in self.held:      # the export holds the nearest node
+            d = min(used, key=lambda q: (co[q][0] - p[0]) ** 2 + (co[q][1] - p[1]) ** 2); o.append(f"{num[d]}, {k+1}, {k+1}, {g_/MM:.9g}")
         if self.on["heat"]:
             o += [f"*INITIAL CONDITIONS, TYPE=TEMPERATURE", f"NALL, {Tref:.9g}"]
         o += [f"*STEP{nl}", "*STATIC"]

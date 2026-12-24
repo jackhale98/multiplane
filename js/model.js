@@ -5,7 +5,7 @@ const mats = (...n) => Object.fromEntries(n.map(k => [k, structuredClone(LIBRARY
 export const blank = () => ({ version: VERSION, name: 'Untitled', note: '', params: [], sketch: { points: { O: { x: 0, y: 0 } }, curves: {}, cons: {} }, regions: [], materials: mats('steel'), bcs: {}, sources: {}, probes: {}, physics: { mode: 'stress', thickness: '10', structure: true, heat: false, flow: false, electric: false, largeDeflection: false, gravity: false, gx: '0', gy: '-9.81', rpm: '0', Tref: '20' }, mesh: { quality: 'normal', h: '', local: {}, adapt: 0, growth: 'normal', limit: 45000 }, solver: { maxit: 20, tol: 1e-8 }, study: {} });
 export function load(o) {        // accept only what we understand; fill the rest from defaults
   if (!o || typeof o !== 'object' || !o.sketch?.points || !o.sketch?.curves) throw new Error('This file isn\'t a Multiplane project.'); if (o.version > VERSION) throw new Error('This project was made with a newer version.');
-  const b = blank(), m = { ...b, ...o, physics: { ...b.physics, ...o.physics }, mesh: { ...b.mesh, ...o.mesh }, solver: { ...b.solver, ...o.solver } }; m.sketch = { points: { O: { x: 0, y: 0 }, ...o.sketch.points }, curves: { ...o.sketch.curves }, cons: { ...o.sketch.cons } }; return m;
+  const b = blank(), m = { ...b, ...o, physics: { ...b.physics, ...o.physics }, mesh: { ...b.mesh, ...o.mesh }, solver: { ...b.solver, ...o.solver } }; m.sketch = { points: { O: { x: 0, y: 0 }, ...o.sketch.points }, curves: { ...o.sketch.curves }, cons: { ...o.sketch.cons } }; for (const b of Object.values(m.bcs)) { b.edges ||= []; b.points ||= []; } return m;
 }
 // ---- tiny builder used by the examples and by the drawing tools
 export function builder(s) {

@@ -7,10 +7,15 @@ def bimetal():
     m, n, h, L = 1.0, 200 / 70, 4.0, 200.0; k = 6 * 12e-6 * 100 * (1 + m) ** 2 / (h * (3 * (1 + m) ** 2 + (1 + m * n) * (m * m + 1 / (m * n)))); return -k * L * L / 2 * 1e-3
 WALL = 30 / (1 / 8 + .1 / 1 + .05 / .05 + .01 / 20 + 1 / 25) * .04
 LAME = 10e6 * 1300 / 500, 10e6 * .02 / 200e9 * ((1 - .09) * 1300 / 500 + .3 * 1.3)
+def beam(x=.1, a=.06, L=.2, P=1000, EI=200e9 * .01 * .01 ** 3 / 12, GA=5 / 6 * 200e9 / 2.6 * 1e-4):      # right of the load, bending plus shear
+    c = L - x; return -(P * a * c * (L * L - a * a - c * c) / (6 * L * EI) + P * a * c / (L * GA))
+PLATE = -100 * .1 ** 2 * 3.3 / (16 * math.pi * 200e9 * .005 ** 3 / (12 * (1 - .09)) * 1.3)
 KNOWN = {   # name -> [(label, value, reference, tolerance)]
     "bimetal strip": lambda v: [("tip bends (Timoshenko)", v["tip"], bimetal(), .01)],
     "three-layer wall": lambda v: [("heat through", v["q"], WALL, 1e-4), ("inside face", v["Tin"], 20 - WALL / .04 / 8, 1e-4)],
     "pressurised pipe, load from the fluid": lambda v: [("hoop stress (Lame)", v["hoop"], LAME[0], .01), ("bore grows", v["grow"], LAME[1], .01)],
+    "beam held and pushed at points": lambda v: [("sag (beam theory)", v["sag"], beam(), .005)],
+    "round plate pushed at its middle": lambda v: [("sag (plate theory)", v["sag"], PLATE, .02)],
     "two separate bodies": lambda v: [("heat A", v["qa"], 2, 1e-5), ("heat B", v["qb"], 8, 1e-5), ("twice the pull, twice the stretch", v["ub"] / v["ua"], 2, 1e-5)],
 }
 def gaps(b, axi=False):

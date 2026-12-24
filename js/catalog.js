@@ -25,7 +25,7 @@ export const CONDITIONS = {
   roller: ['structure', 'Roller / symmetry', 'Edge can slide along itself but not through its own line. Also use it on a cut through a symmetric part.', []],
   displacement: ['structure', 'Set movement', 'Moves the edge by a known amount. Leave one blank to let that direction move freely.', [['ux', 'Sideways', 'mm', 1, '0', XY, true], ['uy', 'Up', 'mm', 1, '', XY, true]]],
   pressure: ['structure', 'Pressure', 'Pushes on the edge at right angles.', [['p', 'Pressure', 'MPa', 1e6, '1', XY]]],
-  force: ['structure', 'Force', 'A total force, spread evenly along the edge.', [['Fx', 'Sideways', 'N', 1, '0', []], ['Fy', 'Up', 'N', 1, '-1000', []]]],
+  force: ['structure', 'Force', 'A total force, spread evenly along the edge. It can also act on a corner or a point.', [['Fx', 'Sideways', 'N', 1, '0', []], ['Fy', 'Up', 'N', 1, '-1000', []]]],
   traction: ['structure', 'Load per area', 'A load in a set direction, which may vary along the edge.', [['tx', 'Sideways', 'MPa', 1e6, '0', XY], ['ty', 'Up', 'MPa', 1e6, '-1', XY]]],
   spring: ['structure', 'Elastic bed', 'Rests on something springy, such as a gasket or soil.', [['k', 'Stiffness', 'MPa/mm', 1e9, '10', []]]],
   temperature: ['heat', 'Temperature', 'Keeps the edge at this temperature.', [['T', 'Temperature', '°C', 1, '20', XY]]],
@@ -40,6 +40,8 @@ export const CONDITIONS = {
   voltage: ['electric', 'Voltage', 'Keeps the edge at this voltage.', [['V', 'Voltage', 'V', 1, '0', []]]],
   current: ['electric', 'Current', 'A total current entering through the edge.', [['I', 'Current', 'A', 1, '100', []]]],
 };
+// These also work on a single point. A shared force is split equally between its points.
+export const AT_POINT = { fixed: 'Holds the point still. The part can still turn about it.', displacement: 'Moves the point by a known amount. Leave one blank to let that direction move freely.', force: 'A total force. If it has several points, they share it equally.' };
 // field -> [label, unit shown, SI -> shown, physics, needs]
 export const FIELDS = {
   svm: ['Von Mises stress', 'MPa', 1e-6, 'structure'], s1: ['Largest tension', 'MPa', 1e-6, 'structure'], s3: ['Largest compression', 'MPa', 1e-6, 'structure'], umag: ['Movement', 'mm', 1e3, 'structure'], ux: ['Movement sideways', 'mm', 1e3, 'structure'], uy: ['Movement up', 'mm', 1e3, 'structure'], sxx: ['Stress in x', 'MPa', 1e-6, 'structure'], syy: ['Stress in y', 'MPa', 1e-6, 'structure'], sxy: ['Shear stress', 'MPa', 1e-6, 'structure'], szz: ['Stress out of plane', 'MPa', 1e-6, 'structure'], sf: ['Safety factor on yield', '', 1, 'structure'],
