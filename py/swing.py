@@ -25,7 +25,7 @@ class Block:
     """Equations for all parts at once, as one matrix. Every pair of parts has the same pattern."""
     height = property(lambda self: len(self.r) - 1)
     def __init__(self, mat, m):
-        v, c, r = (np.asarray(q) for q in mat.CSR()); r = r.astype(np.int64); n = len(r) - 1; k = np.diff(r); nz = len(c); row = np.repeat(np.arange(n), k); inner = np.arange(nz) - r[row]; self.m, self.nz = m, nz
+        v, c, r = (np.asarray(q) for q in mat.CSR()); r = r.astype(np.intp); n = len(r) - 1; k = np.diff(r); nz = len(c); row = np.repeat(np.arange(n), k); inner = np.arange(nz) - r[row]; self.m, self.nz = m, nz
         self.r = np.concatenate([np.arange(m)[:, None] * m * nz + m * r[:-1], ], axis=None); self.r = np.r_[self.r, m * m * nz]; self.at = [m * r[row] + b * k[row] + inner for b in range(m)]; self.v = np.zeros(m * m * nz); self.c = np.empty(m * m * nz, c.dtype)
         for a in range(m):
             for b in range(m): self.c[a * m * nz + self.at[b]] = c + b * n
@@ -45,7 +45,7 @@ class Swing(Field):
         self.hands = []      # how each coil's value splits into parts
         for c in self.coils: p = math.radians(float(c.get("phase") or 0)); self.hands.append(np.array([0, 0, ROOT]) if steady(c) else ROOT * np.array([math.cos(p), math.sin(p), 0]))
         self.hands = np.array(self.hands).reshape(-1, 3)[:, :self.m]; self.gale = ROOT * np.eye(3)[0][:self.m]      # the field from outside swings with the clock
-        self.given = [c["U"] if c.get("U") is not None else c["amps"] for c in self.coils] + list(self.gust); self.slack = 1e-3 if not r.clock else max(5e-4, min(5e-3, r.clock.tol))      # a field that lags behind the metal's conductivity by a little moves a balance of heat in and out by a lot
+        self.given = [c["U"] if c.get("U") is not None else c["amps"] for c in self.coils] + list(self.gust); self.slack = 1e-3 if not r.clock else max(5e-4, min(5e-3, r.clock.tol)) * (4 if any(q["mat"].get("bh") for q in r.dom.values()) else 1)      # a field that lags behind the metal's conductivity by a little moves a balance of heat in and out by a lot
 
     def phi(self, th): return np.array([math.cos(th), -math.sin(th), 1 / ROOT])[:self.m]
     def value(self, a): return self.clock.value(a) if self.clock else float(ev(a, {"pi": math.pi})) if isinstance(a, list) else float(a or 0)
@@ -86,7 +86,7 @@ class Swing(Field):
 
     def answer(self, k, b, slope=False):
         """The parts of H for these parts of B: the share of H(B(t)) that swings along with each. On request also how they change."""
-        _, Bn, Hn, _ = self.spots[k]; P, c = self.P, 2 / self.n; B = np.einsum("ka,aip->kip", P, b); v, up = self.curve(np.sqrt((B * B).sum(1)), Bn, Hn); h = c * np.einsum("ka,kip->aip", P, v[:, None] * B)
+        _, Bn, Hn, _ = self.spots[k]; P, c = self.P, 2 / self.n; B = (P @ b.reshape(self.m, -1)).reshape(self.n, 2, -1); v, up = self.curve(np.sqrt((B * B).sum(1)), Bn, Hn); h = c * (P.T @ (v[:, None] * B).reshape(self.n, -1)).reshape(self.m, 2, -1)
         return h if not slope else {(i, j): c * np.array([((P[:, i] * P[:, j])[:, None] * (v * (p == q) + up * B[:, p] * B[:, q])).sum(0) for p, q in ((0, 0), (0, 1), (1, 1))]) for i in range(self.m) for j in range(i, self.m)}
 
     def slopes(self):
@@ -98,7 +98,7 @@ class Swing(Field):
         """Move the iron to where the field now puts it. b is the B found, h the H that the straight-line law gave for it. Along with a coil
         it is H that the current sets, while B jumps about. So where B went too far, take the B that fits the H instead: that never overshoots."""
         for k, (at, Bn, Hn, _) in enumerate(self.spots):
-            p = b[..., at]; want = (h[..., at] * p).sum((0, 1)); B = np.einsum("ka,aip->kip", self.P, p); q = np.sqrt((B * B).sum(1)); c = 2 / self.n; lo, hi, z = (np.full(len(at), v) for v in (0.0, 1.0, 1.0))
+            p = b[..., at]; want = (h[..., at] * p).sum((0, 1)); B = (self.P @ p.reshape(self.m, -1)).reshape(self.n, 2, -1); q = np.sqrt((B * B).sum(1)); c = 2 / self.n; lo, hi, z = (np.full(len(at), v) for v in (0.0, 1.0, 1.0))
             for _ in range(40):      # the share of B at which H, along B, comes to what is wanted
                 j = np.clip(np.searchsorted(Bn, z * q, "right") - 1, 0, len(Bn) - 2); s = (Hn[j + 1] - Hn[j]) / (Bn[j + 1] - Bn[j]); f = c * ((Hn[j] + s * (z * q - Bn[j])) * q).sum(0) - want; hi, lo = np.where(f > 0, z, hi), np.where(f > 0, lo, z)
                 new = z - f / np.maximum(c * (s * q * q).sum(0), 1e-300); new = np.where((new <= lo) | (new >= hi), (lo + hi) / 2, new); go = (np.abs(f) > 1e-11 * np.abs(want)) & (hi - lo > 1e-14)
@@ -185,13 +185,14 @@ class Swing(Field):
                 d = self.invert(self.residual(X, V, f)); X = X - d; e = size(d) / max(size(X), 1e-300); hist.append(e)
                 if self.off == 0 or e < 1e-7: return X
             raise EngineError("diverged", "The magnetic field could not be solved.")
+        cold = self.D is None or self.off > .06
         if self.D is None:      # to begin with, one permeability everywhere
             m = self.m; nu = np.zeros(self.np); self.bs = np.zeros((m, 2, self.np)); self.hs = np.zeros_like(self.bs)
             for at, Bn, Hn, _ in self.spots: nu[at] = np.interp(1.5, Bn, Hn) / 1.5
             self.D = {(i, j): np.array([nu, 0 * nu, nu]) * (i == j) for i in range(m) for j in range(i, m)}
             new = False
         else: new = not self.mine() or self.off > .06
-        goal = 1e-5 if self.clock else 1e-6; last = 1e300; best = 1e300; ease = 1.0; far = lambda q: math.sqrt(float((q * q).sum()))
+        goal = 1e-4 if self.clock else 1e-6; last = 1e300; best = 1e300; ease = 1.0; far = lambda q: math.sqrt(float((q * q).sum()))
         for it in range(80):
             if new: self.slopes()
             if new or not self.mine(): self.factor()
@@ -200,7 +201,7 @@ class Swing(Field):
             self.place(b, h if ease == 1 else self.hs + ease * (h - self.hs)); e = far(b - self.bs) / max(far(b), 1e-300); move = size(Y - X) / max(size(Y), 1e-300); X = Y
             if not self.clock: self.log(f"magnetic field, step {it + 1}: change {max(e, move):.1e}")
             if e < goal and move < 10 * goal: return X
-            new = max(e, .1 * move) > .15 * last or it < 2; last = max(e, .1 * move)
+            new = max(e, .1 * move) > .15 * last or cold and it < 2; last = max(e, .1 * move)
             if it > 15 and it % 6 == 0: ease = max(.3, .7 * ease) if last > .5 * best else ease; best = min(best, last)
         raise EngineError("diverged", "The magnetic field did not settle. Check the magnetisation curve of the iron.")
 

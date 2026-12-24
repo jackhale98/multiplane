@@ -90,6 +90,16 @@ Checked against closed-form answers for wires, rings, thick coils, magnets and i
 
 The electrical steel curve comes from the [SIWATT M330-50A data sheet](https://cms.sij.si/storage/336/SIWATT-M330-50A.pdf), the mild steel from [1010 steel measured at SLAC](https://www.slac.stanford.edu/pubs/slacpubs/5000/slac-pub-5168.pdf), and the neodymium grades from the [Arnold catalogue](https://www.arnoldmagnetics.com/wp-content/uploads/2017/10/Catalog-151021.pdf). The ferrite values are typical ones, not from a data sheet.
 
+### Alternating currents
+
+Choose *Alternating* under Magnetic field and give a frequency. Heat and forces are then averaged over each swing instead of following every one, so you can go straight to where a part settles, or follow it for hours.
+
+- Currents and voltages are rms. Each coil can run ahead of the others, for three-phase currents, or stay on a steady current next to ones that alternate.
+- Current crowds to the surface of solid bars and drives currents through metal nearby. Conductivity follows the temperature as parts warm up.
+- Results add the power each coil draws, its power factor and impedance, the average force and the highest in a swing, and field lines at any moment of the swing.
+
+Checked against closed-form answers for solid bars and bars in a field, and against runs that follow every swing: most agree within 0.3%, including magnets, steady coils, voltage-fed coils and laminated cores in saturation. A bar heating itself for two hours stays within 0.1% of the exact answer. In solid iron driven far into saturation the heat comes out about 10% low and forces about 3% low, because the field is taken as one smooth swing; the app says so when it applies.
+
 ## Change over time
 
 Choose *Over time* in Set up, say how long to follow it, and choose how each load changes: it ramps, is on for a while, goes on and off, swings back and forth, or follows a table you paste. A formula can also use `t`, the time in seconds.
@@ -103,7 +113,7 @@ Each physics starts from rest or from its settled state. The result is a time ba
 
 Checked against textbook answers: warming and cooling, a plate whose face jumps in temperature, thermal shock, a bar loaded all at once, fluid starting to move, and the crowding of current in solid bars. Most come within 0.1%. A bar shaken hard at its root is up to 3% off at single moments. The induced heat in a saturating iron bar was compared with GetDP, an independent program, and differs by 2%. Swirls behind a cylinder come at the right rate within 0.4% on a normal mesh, but the sideways force comes out 12% low there; a finer mesh brings it within 3%.
 
-Each swing of a load takes its own steps, so a run is limited to 400 swings.
+Each swing of a load takes its own steps, so a run is limited to 400 swings. For longer runs, average over the swings with *Alternating*. Followed swing by swing, solid metal keeps the conductivity of its starting temperature.
 
 ## Speed
 
@@ -124,14 +134,15 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings.
 | `python3 test/bending.py` | Plates: textbook answers, and CalculiX with shells and with a 3D model (needs `ccx`). Add part of a group's name to run only that |
 | `python3 test/magnets.py` | Magnetics: textbook answers, mirror lines, heat and stress from a coil, and the same magnet in GetDP (needs `getdp`). Add part of a group's name to run only that |
 | `python3 test/overtime.py` | Change over time: textbook answers, runs that must settle to the steady answer, and induced currents in GetDP (needs `getdp`). The swirl test takes two minutes. Add part of a test's name to run only that |
+| `python3 test/swings.py` | Alternating currents: closed-form answers, and runs that follow every swing. Add part of a test's name to run only that |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`) |
 
 The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The two browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
 
 ## Limits
 
-- Over time: flow through the page is settled from the start and doesn't change; the part around it warms and cools. Beams, frequencies and buckling have no time in them. Alternating currents are followed swing by swing; there is no shortcut that averages over a swing yet.
-- Magnetics: no iron loss from laminations, and nothing that moves through the field. Iron keeps no magnetism of its own, and magnets are taken as linear. A flat part is treated as a slice of a long one, so the field that spreads at its two faces is left out. Current from the electric physics makes no magnetic field; use a coil.
+- Over time: flow through the page is settled from the start and doesn't change; the part around it warms and cools. Beams, frequencies and buckling have no time in them.
+- Magnetics: no iron loss from laminations, steel doesn't lose its magnetism when very hot (above about 770 °C for plain steel), and nothing that moves through the field. Iron keeps no magnetism of its own, and magnets are taken as linear. A flat part is treated as a slice of a long one, so the field that spreads at its two faces is left out. Current from the electric physics makes no magnetic field; use a coil.
 - Incompressible flow, and smooth (laminar) when it runs in the page. No rough walls, boiling or free surfaces.
 - Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
 - Plates are flat to begin with: no curved shells, folds or one-sided ribs. Magnetics doesn't work on them.
