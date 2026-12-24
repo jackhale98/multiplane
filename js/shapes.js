@@ -10,7 +10,7 @@ export function name(modes, { q, i }) {
 export function note(modes, one) {
   const { q, set, i } = one;
   if (q.kind) { if (modes.ends === 'pp' || q.kind === 'ripple') return `${q.n} half wave${q.n > 1 ? 's' : ''} along the beam`; const t = name(modes, one), n = modes[set].slice(0, i + 1).filter((p, j) => name(modes, { q: p, i: j }) === t).length; return `${['Simplest', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'][n - 1] || `${n}th`} shape of this kind`; }
-  if (set === 'buckling' || !q.share || modes.floating) return ''; const [x, y] = q.share.map(v => v * 100), top = Math.max(x, y); return top < 1 ? 'Shaking the supports hardly sets it off' : `Shaking the supports ${x > y ? 'sideways' : 'up and down'} moves ${fmt(top, 2)}% of the mass this way`;
+  if (set === 'buckling' || !q.share || modes.floating) return ''; const L = q.share.map(v => v * 100), top = Math.max(...L); return top < 1 ? 'Shaking the supports hardly sets it off' : `Shaking the supports ${['sideways', 'up and down', 'out of the page'][L.indexOf(top)]} moves ${fmt(top, 2)}% of the mass this way`;
 }
 export const kilo = v => Math.abs(v) >= 1e6 ? [v / 1e6, 'MN'] : Math.abs(v) >= 1e3 ? [v / 1e3, 'kN'] : [v, 'N'];
 export const amount = (modes, { q, set }) => set === 'frequencies' ? [q.value, 'Hz'] : modes.push ? kilo(q.value * modes.push) : [q.value, '× the loads'];

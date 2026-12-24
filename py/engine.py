@@ -243,23 +243,30 @@ class Run:
         self.on = {"flow": ph.get("flow") and bool(self.fluids), "heat": bool(ph.get("heat")),
                    "electric": bool(ph.get("electric")), "structure": ph.get("structure") and bool(self.solids), "magnetic": bool(ph.get("magnetic"))}; self.mag = None
         self.conductors = [d["id"] for d in job["domains"] if d["mat"].get("sigma") not in (None, 0)] if self.on["electric"] else []
-        self.beam = job["mode"] == "beam" and bool(self.on["structure"])
+        self.beam = job["mode"] == "beam" and bool(self.on["structure"]); self.plate = job["mode"] == "plate" and bool(self.on["structure"]); self.P2 = None
         if self.on["electric"] and not self.conductors:
             raise EngineError("electric", "No region has an electrical conductivity, so there is nowhere for current to flow.")
         self.planar, self.ducts, self.axial = self.fluids, [], []; self.on["axial"] = False      # settled in through(), before every solve
         self.seg = {}
         for s in job["segs"]: self.seg.setdefault(s["id"], []).append(s)
 
+    def thick(self):
+        """How deep the drawing is: w on regions, we on edges. A region of a plate can have a thickness of its own; its edges count as thick as the thinner side."""
+        job = self.job; own = {i: float(d["thickness"]) for i, d in self.dom.items() if d.get("thickness")}; every = {i: own.get(i, job["thickness"]) * MM for i in self.dom}
+        if self.axi or not own: self.w = self.we = 2 * math.pi * x if self.axi else CF(job["thickness"] * MM); return
+        self.w = self.mesh.MaterialCF(every, default=job["thickness"] * MM); self.we = self.mesh.BoundaryCF({e: min(every[i] for i in self.edge_sides(e)) for e in self.seg if self.edge_sides(e)}, default=job["thickness"] * MM)
+
     def tick(self, k, t): self.time[k] = self.time.get(k, 0) + time.time() - t
 
     def unknowns(self):      # close to the number the solve will have: two per triangle for every quadratic field
         on = self.on; go = {r for q in self.job.get("through", []) for r in q["regions"]} if on["flow"] else set(); swirl = on["heat"] and any(self.job.get("gravity", (0, 0)))
-        per = {d: 2 * bool(on["heat"]) + 2 * (d in self.conductors) + 2 * (d in go) + 4.5 * bool(on["flow"] and d in self.fluids and (d not in go or swirl)) + 4 * bool(on["structure"] and d in self.solids) for d in self.dom}
+        per = {d: 2 * bool(on["heat"]) + 2 * (d in self.conductors) + 2 * (d in go) + 4.5 * bool(on["flow"] and d in self.fluids and (d not in go or swirl)) + (21 if self.plate else 4) * bool(on["structure"] and d in self.solids) for d in self.dom}
         if self.beam: per = {d: v + 10 * (d in self.solids) for d, v in per.items()}
         return sum(per.get(e.mat, 0) + 4.5 * bool(on["magnetic"]) for e in self.mesh.Elements(VOL))
 
     # helpers -------------------------------------------------------------
     def bcs(self, kind): return [b for b in self.job["bcs"] if b["kind"] == kind and b["edges"]]
+    def faces(self): return self.job.get("faces", []) if self.on["heat"] and self.job["mode"] in ("stress", "plate") else []
     def bnd(self, edges): return self.mesh.Boundaries("|".join(edges) if edges else "__none__")
     def points_of(self, *kinds): return [b for b in self.job["bcs"] if b["kind"] in kinds and b.get("points")]
     def edges_of(self, kind): return [e for b in self.bcs(kind) for e in b["edges"]]
@@ -288,7 +295,7 @@ class Run:
     def touching(self, ids, *kinds):
         """Conditions of these kinds that sit on these regions."""
         return [b for k in kinds for b in self.bcs(k) if any(self.edge_sides(e) & set(ids) for e in b["edges"])]
-    def edge_len(self, edges): return Integrate(self.w * ds(definedon=self.bnd(edges)), self.mesh)
+    def edge_len(self, edges): return Integrate(self.we * ds(definedon=self.bnd(edges)), self.mesh)
     def edge_normal_axis(self, e):
         """'x'/'y' if the edge is a straight axis-aligned line, else None."""
         P = [p for s in self.seg[e] for p in s["pts"]]
@@ -389,7 +396,7 @@ class Run:
     # ---------------------------------------------------------------- coupled
     def solve_fields(self):
         """Electric potential, temperature, velocity and pressure in one Newton system."""
-        on, mesh, w = self.on, self.mesh, self.w; self.through()
+        on, mesh, w, we = self.on, self.mesh, self.w, self.we; self.through()
         if not (on["electric"] or on["heat"] or on["flow"] or on["axial"]): return
         t = time.time(); names, spaces = [], []; clock = None if self.coarse or self.frozen else self.clock
         interfaces = [e for e in self.seg if len(self.edge_sides(e)) == 2 and len(self.edge_sides(e) & set(self.planar)) == 1]
@@ -411,7 +418,7 @@ class Run:
                 if self.edges_of("temperature"): looseT &= ~g_(self.bnd(self.edges_of("temperature")))
             names.append("T"); spaces.append(H1(mesh, order=2, dirichlet="|".join(dirT) or "__none__", **self.part))
             for g in self.bodies(list(self.dom)) if not clock or clock.settled.get("heat") else []:
-                if not set(g) & set(self.axial) and not self.touching(g, "temperature", "convection", "radiation", *["inlet"] * bool(on["flow"])):
+                if not set(g) & (set(self.axial) | {q for b in self.faces() for q in b["regions"]}) and not self.touching(g, "temperature", "convection", "radiation", *["inlet"] * bool(on["flow"])):
                     raise EngineError("heat", "Heat has no way out: set a temperature, a convection or a radiation condition on at least one edge of every separate part.", regions=g)
         if on["flow"]:
             fo = [e for e in outer if self.edge_sides(e) & set(self.planar)]
@@ -472,7 +479,7 @@ class Run:
         if on["electric"]:
             C = self.mats(self.conductors); sig = self.prop("sigma", Tt)
             add(I(sig * grad(U["V"]) * grad(W["V"]) * w, C, 4), not hot(self.conductors, "sigma"))
-            for b in self.bcs("current"): addb("V", b["edges"], -self.expr(b["I"]) / self.edge_len(b["edges"]) * W["V"] * w, True, late(b["I"]))
+            for b in self.bcs("current"): addb("V", b["edges"], -self.expr(b["I"]) / self.edge_len(b["edges"]) * W["V"] * we, True, late(b["I"]))
         # heat
         if on["heat"]:
             k = self.prop("k", Tt); Tv, s = U["T"], W["T"]
@@ -483,14 +490,18 @@ class Run:
                     vol_ = Integrate(w * dx(definedon=self.mats([q["region"]])), mesh)
                     add(-self.expr(q["P"]) / vol_ * s * w * dx(definedon=self.mats([q["region"]])), True, late(q["P"]))
             if on["electric"]: add(I(-lam * sig * InnerProduct(grad(U["V"]), grad(U["V"])) * s * w, self.mats(self.conductors), 4), False)
-            for b in self.bcs("heatflux"): addb("T", b["edges"], -self.expr(b["q"]) * s * w, True, late(b["q"]))
-            for b in self.bcs("heatpower"): addb("T", b["edges"], -self.expr(b["P"]) / self.edge_len(b["edges"]) * s * w, True, late(b["P"]))
+            for b in self.faces():      # air along the front and back of a flat part
+                Q, h_, inf = dx(definedon=self.mats(b["regions"])), self.expr(b["h"]) * b["sides"], self.expr(b["Tinf"])
+                if late(b["Tinf"]) and not late(b["h"]): add(h_ * Tv * s * Q, True); add(-h_ * inf * s * Q, True, True)
+                else: add(h_ * (Tv - inf) * s * Q, not late(b["h"]))
+            for b in self.bcs("heatflux"): addb("T", b["edges"], -self.expr(b["q"]) * s * we, True, late(b["q"]))
+            for b in self.bcs("heatpower"): addb("T", b["edges"], -self.expr(b["P"]) / self.edge_len(b["edges"]) * s * we, True, late(b["P"]))
             for b in self.bcs("convection"):
-                if late(b["Tinf"]) and not late(b["h"]): addb("T", b["edges"], self.expr(b["h"]) * Tv * s * w); addb("T", b["edges"], -self.expr(b["h"]) * self.expr(b["Tinf"]) * s * w, True, True)
-                else: addb("T", b["edges"], self.expr(b["h"]) * (Tv - self.expr(b["Tinf"])) * s * w, not late(b["h"]))
+                if late(b["Tinf"]) and not late(b["h"]): addb("T", b["edges"], self.expr(b["h"]) * Tv * s * we); addb("T", b["edges"], -self.expr(b["h"]) * self.expr(b["Tinf"]) * s * we, True, True)
+                else: addb("T", b["edges"], self.expr(b["h"]) * (Tv - self.expr(b["Tinf"])) * s * we, not late(b["h"]))
             for b in self.bcs("radiation"):
                 a4, b4 = (Tv + 273.15), (self.expr(b["Tamb"]) + 273.15)
-                addb("T", b["edges"], self.expr(b["eps"]) * SB * (a4 * a4 * a4 * a4 - b4 * b4 * b4 * b4) * s * w, False)
+                addb("T", b["edges"], self.expr(b["eps"]) * SB * (a4 * a4 * a4 * a4 - b4 * b4 * b4 * b4) * s * we, False)
         # flow
         if on["flow"]:
             u, v, p, q = U["u"], W["u"], U["p"], W["p"]
@@ -518,12 +529,12 @@ class Run:
                 add(I(on_ * h / (4 * sp_) * conv * (u * grad(s)) * w, F, 4), False, keep=(lambda: I(on_ * h / (4 * sp_) * conv0 * (uo * grad(s)) * w, F, 4), not hot(self.planar, "k")))
             for b in self.bcs("outlet"):
                 off = self.p0[next(g[0] for g in self.streams if self.touching(g, "outlet") and self.edge_sides(b["edges"][0]) & set(g))][0]
-                addb("u", b["edges"], (self.expr(b.get("p", 0)) - off) * (v * specialcf.normal(2)) * w, True, late(b.get("p")))
+                addb("u", b["edges"], (self.expr(b.get("p", 0)) - off) * (v * specialcf.normal(2)) * we, True, late(b.get("p")))
                 if clock and not kept and any(self.touching(g_, "inlet") for g_ in self.streams if any(self.edge_sides(e) & set(g_) for e in b["edges"])):      # swirls that leave can pull fluid back in for a moment; without this they would feed on themselves
                     back = IfPos(u * specialcf.normal(2), 0, u * specialcf.normal(2))
                     for e_ in b["edges"]:
-                        m_ = self.dom[next(iter(self.edge_sides(e_)))]["mat"]; r_ = self.expr(m_["rho"], Tv if on["heat"] else None); addb("u", [e_], -0.5 * r_ * back * (u * v) * w, False)
-                        if on["heat"]: addb("T", [e_], -r_ * self.expr(m_["cp"], Tv) * back * (Tv - T0) * s * w, False)
+                        m_ = self.dom[next(iter(self.edge_sides(e_)))]["mat"]; r_ = self.expr(m_["rho"], Tv if on["heat"] else None); addb("u", [e_], -0.5 * r_ * back * (u * v) * we, False)
+                        if on["heat"]: addb("T", [e_], -r_ * self.expr(m_["cp"], Tv) * back * (Tv - T0) * s * we, False)
         # flow through the page
         if on["axial"]:
             sp, z, drop, g_ = U["W"], W["W"], U["G"], W["G"]; rho, mu = self.prop("rho"), self.prop("mu", Tt); wild = self.mats(self.wild); mt = self.eddy(sp, drop, mu) if self.wild else None
@@ -572,7 +583,7 @@ class Run:
                 if inl:   # walls win at shared corners; rescale so the requested flow rate is kept
                     uv[wd] = 0
                     for b in self.bcs("inlet"):
-                        B = self.bnd(b["edges"]); want = Integrate(-self.expr(b["U"]) * w * ds(definedon=B), mesh); got = Integrate(Gb["u"] * specialcf.normal(2) * w * ds(definedon=B), mesh)
+                        B = self.bnd(b["edges"]); want = Integrate(-self.expr(b["U"]) * we * ds(definedon=B), mesh); got = Integrate(Gb["u"] * specialcf.normal(2) * we * ds(definedon=B), mesh)
                         if abs(got) > 0: uv[np.array(list(fu.GetDofs(B)), bool)] *= want / got
                 else: uv[wd] = 0
             return bv.copy()
@@ -695,12 +706,12 @@ class Run:
         happens there, and the real mesh only needs the last few steps. False if that fails: then it starts from nothing."""
         try:
             r = Run({**self.job, "physics": {**self.job["physics"], "magnetic": False}, "solver": {**self.job.get("solver", {}), "tol": 1e-4}, "mesh": {**self.job["mesh"], "scale": COARSER * self.job["mesh"].get("scale", 1.0)}}); r.coarse = True; r.clock = self.clock; r.mesh = build_mesh(r.job, r.job["mesh"]["scale"])
-            r.w = self.w; r.G = {}; r.tolp = self.tolp; r.solve_fields(); return r
+            r.w, r.we = self.w, self.we; r.G = {}; r.tolp = self.tolp; r.solve_fields(); return r
         except Exception: return False      # whatever is wrong shows up again, with its proper message, on the real mesh
 
     def already(self, everything=None):
         """The flow as it is once it has settled at the starting temperature, for a part that warms up while the fluid already runs."""
-        self.log("settling the flow"); ph = self.job["physics"]; r = Run({**self.job, "physics": {**ph, "structure": False, "magnetic": False} if everything is not None else {**ph, "heat": False, "electric": False, "structure": False, "magnetic": False}, "time": None}, self.log); r.mesh = self.mesh; r.w = self.w; r.G = {}; r.tolp = self.tolp; r.clock = self.clock; r.frozen = True; r.still = None if everything is not None else float(self.job.get("Tref", 20))
+        self.log("settling the flow"); ph = self.job["physics"]; r = Run({**self.job, "physics": {**ph, "structure": False, "magnetic": False} if everything is not None else {**ph, "heat": False, "electric": False, "structure": False, "magnetic": False}, "time": None}, self.log); r.mesh = self.mesh; r.w, r.we = self.w, self.we; r.G = {}; r.tolp = self.tolp; r.clock = self.clock; r.frozen = True; r.still = None if everything is not None else float(self.job.get("Tref", 20))
         try: r.solve_fields()
         except EngineError as e: raise EngineError("unsettled", "The flow has no settled state at the start, so there is nothing to begin from. Let the fluid start at rest instead.") if e.code == "diverged" else e
         if everything is not None: everything.vec.data = r._gX.vec; return
@@ -756,21 +767,22 @@ class Run:
     def expr_at(self, a, p): return a if not isinstance(a, list) else {"x": float(p[0]), "y": float(p[1]), "r": float(p[0]), "z": float(p[1])}.get(a[1], a) if a[0] == "var" else [a[0]] + [self.expr_at(q, p) for q in a[1:]]
     def at_point(self, p, V):
         """The solid triangle around a point (a corner, a spot on an edge or inside), as (numbers, values) of its shape functions there."""
-        if not hasattr(self, "_tri") or self._tri[0] is not V:
+        if not hasattr(self, "_tri") or self._tri[0] is not self.mesh or self._tri[3] != self.mesh.ne:
             E = [e for e in self.mesh.Elements(VOL) if e.mat in self.solids]; P = np.array([v.point for v in self.mesh.vertices])
-            self._tri = (V, [e.nr for e in E], P[np.array([[v.nr for v in e.vertices] for e in E])])
-        X = np.array(p, float) * MM; _, nr, C = self._tri; d1, d2, r = C[:, 0] - C[:, 2], C[:, 1] - C[:, 2], X - C[:, 2]; det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+            self._tri = (self.mesh, [e.nr for e in E], P[np.array([[v.nr for v in e.vertices] for e in E])], self.mesh.ne)
+        X = np.array(p, float) * MM; _, nr, C, _ = self._tri; d1, d2, r = C[:, 0] - C[:, 2], C[:, 1] - C[:, 2], X - C[:, 2]; det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
         a, b = (r[:, 0] * d2[:, 1] - r[:, 1] * d2[:, 0]) / det, (d1[:, 0] * r[:, 1] - d1[:, 1] * r[:, 0]) / det; low = np.minimum(np.minimum(a, b), 1 - a - b); i = int(np.argmax(low))
         if low[i] < -0.3: raise EngineError("point", "The point isn't on a solid part.", at=[float(p[0]), float(p[1])])
         ei = ElementId(VOL, nr[i]); t = self.mesh.GetTrafo(ei); q = np.array([a[i], b[i]])
         for _ in range(4):      # curved triangles
             m = t(float(q[0]), float(q[1])); q = q + np.linalg.solve(np.array(m.jacobi).reshape(2, 2), X - np.array(m.point).reshape(-1)[:2])
-        q = np.clip(q, 0, 1); q = q / max(1.0, q.sum()); W = V.components[0]; return np.array(W.GetDofNrs(ei)), np.array(W.GetFE(ei).CalcShape(float(q[0]), float(q[1])))
+        q = np.clip(q, 0, 1); q = q / max(1.0, q.sum()); W = V if V.type == "h1ho" else V.components[0]; return np.array(W.GetDofNrs(ei)), np.array(W.GetFE(ei).CalcShape(float(q[0]), float(q[1])))
 
     def solve_structure(self):
         if not self.on["structure"]: return
         if self.beam: return self.solve_beam()
-        t = time.time(); mesh, w = self.mesh, self.w; ids = self.solids; D = self.mats(ids); T = self.G.get("T"); num = self.clock.value if self.clock else float
+        if self.plate: import plates; return plates.Plate(self).solve()
+        t = time.time(); mesh, w, we = self.mesh, self.w, self.we; ids = self.solids; D = self.mats(ids); T = self.G.get("T"); num = self.clock.value if self.clock else float
         fx, fy, pen = [], [], []
         for b in self.bcs("fixed"): fx += b["edges"]; fy += b["edges"]
         for b in self.bcs("displacement"):
@@ -807,13 +819,13 @@ class Run:
         a = BilinearForm(V); Fd = Id(2) + Grad(u)
         inner = InnerProduct((Fd * s2) if big else s2, Grad(v)) + (hz * (v[0] / x) * ((1 + u[0] / x) if big else 1) if self.axi else 0)
         a += (inner * w * dx(definedon=D)).Compile()
-        for e in pen: a += 1e4 * self.maxprop("E") / specialcf.mesh_size * (u * specialcf.normal(2)) * (v * specialcf.normal(2)) * w * ds(definedon=self.bnd([e]))
-        for b in self.bcs("spring"): a += self.expr(b["k"]) * InnerProduct(u, v) * w * ds(definedon=self.bnd(b["edges"]))
+        for e in pen: a += 1e4 * self.maxprop("E") / specialcf.mesh_size * (u * specialcf.normal(2)) * (v * specialcf.normal(2)) * we * ds(definedon=self.bnd([e]))
+        for b in self.bcs("spring"): a += self.expr(b["k"]) * InnerProduct(u, v) * we * ds(definedon=self.bnd(b["edges"]))
         f = LinearForm(V); f += 0 * v[0] * dx(definedon=D); n = specialcf.normal(2); self.applied = np.zeros(2)
-        for b in self.bcs("pressure"): f += -self.expr(b["p"]) * (v * n) * w * ds(definedon=self.bnd(b["edges"]))
-        for b in self.bcs("traction"): f += (self.expr(b["tx"]) * v[0] + self.expr(b["ty"]) * v[1]) * w * ds(definedon=self.bnd(b["edges"]))
+        for b in self.bcs("pressure"): f += -self.expr(b["p"]) * (v * n) * we * ds(definedon=self.bnd(b["edges"]))
+        for b in self.bcs("traction"): f += (self.expr(b["tx"]) * v[0] + self.expr(b["ty"]) * v[1]) * we * ds(definedon=self.bnd(b["edges"]))
         for b in self.bcs("force"):
-            A = self.edge_len(b["edges"]); f += (self.expr(b["Fx"]) * v[0] + self.expr(b["Fy"]) * v[1]) / A * w * ds(definedon=self.bnd(b["edges"]))
+            A = self.edge_len(b["edges"]); f += (self.expr(b["Fx"]) * v[0] + self.expr(b["Fy"]) * v[1]) / A * we * ds(definedon=self.bnd(b["edges"]))
         def pushes():      # forces on points: the total, shared equally
             push = np.zeros(V.ndof)
             for b in self.points_of("force"):
@@ -832,43 +844,11 @@ class Run:
             if self.mag: fv += self.mag.load(V)
             return fv
         items = [(b["edges"], CF((self.expr(b["ux"]) * MM if b.get("ux") is not None else 0, self.expr(b["uy"]) * MM if b.get("uy") is not None else 0))) for b in self.bcs("displacement")]
-        self.big, self.floating = big, False; vec = gf.vec.FV().NumPy(); res = gf.vec.CreateVector(); xy1 = dof_xy(H1(mesh, order=2, definedon=D)); S = DirectSolver(np.flatnonzero(free), np.vstack([xy1, xy1])); self.sfree = free
+        vec = gf.vec.FV().NumPy(); xy1 = dof_xy(H1(mesh, order=2, definedon=D)); S = DirectSolver(np.flatnonzero(free), np.vstack([xy1, xy1]))
         def held():      # movements that are set
             if not items: return np.zeros(V.ndof)
             tmp = GridFunction(V); tmp.Set(mesh.BoundaryCF({e: c for es, c in items for e in es}, default=CF((0, 0))), definedon=self.bnd([e for es, _ in items for e in es])); return tmp.vec.FV().NumPy().copy()
-        def grips(m, r, tgt=1.0):
-            for _, _, _, n_, s_, K, g_ in self.held:
-                r[n_] += K * (s_ @ vec[n_] - num(g_) * tgt) * s_
-                if m is not None:
-                    for i_, a_ in zip(n_, s_):
-                        for j_, b_ in zip(n_, s_): m[int(i_), int(j_)] = m[int(i_), int(j_)] + K * a_ * b_
-        def finish(fv):
-            a.Apply(gf.vec, res); self.reaction = res.FV().NumPy() - fv; self.grip = {}
-            for id_, p, k, n_, s_, K, g_ in self.held: self.grip.setdefault(id_, [0.0, 0.0])[k] -= K * float(s_ @ vec[n_] - num(g_))
-        def settle(fv, start=0.0):
-            """The shape that carries these loads. start: how much of them the present shape already carries."""
-            hist = []; lv = 0.0; st = 1.0 if not big or start else 0.5; good = vec.copy(); bcv = held(); keep = self.clock and not big and not warmE and self.stiff is not None and DirectSolver.last is S
-            while lv < 1:
-                tgt = min(1, lv + st); vec[~free] = bcv[~free] * (tgt if big and not start else 1)
-                try:
-                    for it in range(25):
-                        t = time.time(); a.Apply(gf.vec, res)
-                        if not keep: a.AssembleLinearization(gf.vec)
-                        self.tick("assemble", t); r = res.FV().NumPy() - fv * (1 if start else tgt)
-                        if self.floating: break
-                        grips(None if keep else a.mat, r, 1 if start else tgt); t = time.time(); d = S.again(r) if keep else S.solve(a.mat, r); self.tick("linear solve", t); vec[S.idx] -= d; self.stiff = True
-                        e = np.abs(d).max() / max(np.abs(vec).max(), 1e-30); hist.append(float(e))
-                        if not np.isfinite(e): raise FloatingPointError
-                        if not big or e < 1e-9: break
-                    else: raise FloatingPointError
-                    lv = tgt; good = vec.copy(); st *= 1.5
-                except (FloatingPointError, EngineError):
-                    if not big: raise
-                    vec[:] = good
-                    if start: return settle(fv)      # too far from the last moment: from nothing again
-                    st *= 0.4
-                    if st < 0.01: raise EngineError("buckled", f"The structure became unstable at {100*lv:.0f}% of the load. It has probably buckled.")
-        warmE = T is not None and any(uses(self.dom[d]["mat"].get(k), "T") for d in ids for k in ("E", "nu")); self.stiff = None
+        warmE = self.warm_stiff(); grips, finish, settle = self.driver(a, gf, free, S, held, big, warmE)
         if self.clock:
             if loose and (not self.clock.inertia or self.clock.settled.get("structure")): raise loose      # with mass of its own a part may move off freely
             self.loaded = True; self.meta["dofsS"] = int(free.sum()); self.tick("setup", t); self.solid = dict(a=a, V=V, free=free, vec=vec, gf=gf, S=S, loads=loads, settle=settle, finish=finish, held=held, grips=grips, own=own, adrift=bool(loose), warmE=warmE, big=big, D=D, w=w)
@@ -881,6 +861,53 @@ class Run:
         Fg = Id(2) + Grad(gf); s2, hz = sigma(gf, Grad(gf))
         if big: J = Det(Fg) * (1 if not self.axi else (1 + gf[0] / x)); s2 = 1 / J * Fg * s2 * Fg.trans; hz = hz * ((1 + gf[0] / x) ** 2 / J if self.axi else 1 / J)
         self.sig = CF((s2[0, 0], s2[1, 1], s2[0, 1], hz)); self.Emod = E; self.numod = nu
+
+    def warm_stiff(self): return "T" in self.G and any(uses(self.dom[d]["mat"].get(k), "T") for d in self.solids for k in ("E", "nu"))
+
+    def driver(self, a, gf, free, S, held, big, warmE, dims=2, line=False):
+        """Finds the shape in which a structure carries its loads, in steps where movements are large. S holds the unknowns that take part."""
+        vec = gf.vec.FV().NumPy(); res = gf.vec.CreateVector(); num = self.clock.value if self.clock else float; self.big, self.floating, self.stiff, self.sfree = big, False, None, free
+        def grips(m, r, tgt=1.0):
+            for _, _, _, n_, s_, K, g_ in self.held:
+                r[n_] += K * (s_ @ vec[n_] - num(g_) * tgt) * s_
+                if m is not None:
+                    for i_, a_ in zip(n_, s_):
+                        for j_, b_ in zip(n_, s_): m[int(i_), int(j_)] = m[int(i_), int(j_)] + K * a_ * b_
+        def finish(fv):
+            a.Apply(gf.vec, res); self.reaction = res.FV().NumPy() - fv; self.grip = {}
+            for id_, p, k, n_, s_, K, g_ in self.held: self.grip.setdefault(id_, [0.0] * dims)[k] -= K * float(s_ @ vec[n_] - num(g_))
+        def brake(r, d, load, tgt):
+            """How much of a step to take. A thin sheet is soft until it stretches, so the first guess can be millions of times too far. What is left
+            of the push along the step is a cubic in its length, and its slope at the start is known."""
+            base = vec[S.idx].copy()
+            def left(s): vec[S.idx] = base - s * d; a.Apply(gf.vec, res); q = res.FV().NumPy() - load; grips(None, q, tgt); return float(d @ q[S.idx])
+            c = float(d @ r[S.idx]); one = left(1.0)
+            if abs(one) <= .5 * abs(c) or not c > 0: vec[S.idx] = base; return 1.0
+            back = left(-1.0); vec[S.idx] = base; z = np.roots([(one - back) / 2 + c, (one + back) / 2 - c, -c, c]); z = z.real[(abs(z.imag) < 1e-9 * abs(z)) & (z.real > 0)]; return float(min(z.min(), 4.0)) if len(z) else 1.0
+        def settle(fv, start=0.0):
+            """The shape that carries these loads. start: how much of them the present shape already carries."""
+            hist = []; lv = 0.0; st = 1.0 if not big or start or line else 0.5; good = vec.copy(); bcv = held(); keep = self.clock and not big and not warmE and self.stiff is not None and DirectSolver.last is S
+            while lv < 1:
+                tgt = min(1, lv + st); vec[~free] = bcv[~free] * (tgt if big and not start else 1)
+                try:
+                    for it in range(60 if line else 25):
+                        t = time.time(); a.Apply(gf.vec, res)
+                        if not keep: a.AssembleLinearization(gf.vec)
+                        self.tick("assemble", t); r = res.FV().NumPy() - fv * (1 if start else tgt)
+                        if self.floating: break
+                        grips(None if keep else a.mat, r, 1 if start else tgt); t = time.time(); d = S.again(r) if keep else S.solve(a.mat, r); self.tick("linear solve", t); k = brake(r, d, fv * (1 if start else tgt), 1 if start else tgt) if line and big else 1.0; vec[S.idx] -= k * d; self.stiff = True
+                        e = np.abs(d).max() / max(np.abs(vec).max(), 1e-30); hist.append(float(e))
+                        if not np.isfinite(e): raise FloatingPointError
+                        if not big or e < (1e-6 if line and k == 1 else 1e-9): break
+                    else: raise FloatingPointError
+                    lv = tgt; good = vec.copy(); st *= 1.5
+                except (FloatingPointError, EngineError):
+                    if not big: raise
+                    vec[:] = good
+                    if start: return settle(fv)      # too far from the last moment: from nothing again
+                    st *= 0.4
+                    if st < 0.01: raise EngineError("buckled", f"The structure became unstable at {100*lv:.0f}% of the load. It has probably buckled.")
+        return grips, finish, settle
 
     def solve_beam(self):
         """The drawing is a cross-section: stresses from the push and the bending along the beam."""
@@ -904,7 +931,7 @@ class Run:
                 k = I[~free[d * n1 + I]]; q = pts[k]
                 rows.append(np.c_[np.full(len(k), d == 0), np.full(len(k), d == 1), (-(q[:, 1] - o[1]) if d == 0 else (q[:, 0] - o[0])) / L])
             for _, p, d, n_, _, _, _ in self.held:
-                if set((n_ - d * n1).tolist()) & set(I.tolist()): q = np.array(p) * MM; rows.append(np.array([[d == 0, d == 1, (-(q[1] - o[1]) if d == 0 else (q[0] - o[0])) / L]], float))
+                if d < 2 and set((n_ - d * n1).tolist()) & set(I.tolist()): q = np.array(p) * MM; rows.append(np.array([[d == 0, d == 1, (-(q[1] - o[1]) if d == 0 else (q[0] - o[0])) / L]], float))
             for e in pen + springs:
                 vs = {v.nr for el in self.mesh.Elements(BND) if el.mat == e for v in el.vertices} & set(I.tolist())
                 for v_ in vs: rows.append(np.array([[1, 0, -(pts[v_][1] - o[1]) / L], [0, 1, (pts[v_][0] - o[0]) / L]]) if e in springs else np.zeros((0, 3)))
@@ -954,11 +981,15 @@ class Run:
         mesh, w = self.mesh, self.w; self.R, self.err = {}, {}; ne = mesh.ne; self.eta = np.zeros(ne); self.smooth = []
         def project(cf, dim, regions, plain=None):      # plain: the same without what only turbulent channels need
             groups = {}
-            for d in regions: groups.setdefault((json.dumps(self.dom[d]["mat"], sort_keys=True), plain is not None and d not in self.wild), []).append(d)
+            for d in regions: groups.setdefault((json.dumps([self.dom[d]["mat"], self.dom[d].get("thickness")], sort_keys=True), plain is not None and d not in self.wild), []).append(d)
             fast = plain is not None and self.kq      # at points where it is known already
             out = [(ids, self.smoothed(ids, dim, plain if easy else -(self.prop("k", self.G["T"]) + self.kq[0]) * grad(self.G["T"]), None if easy else self.kq[2]) if fast else self.smoothed(ids, dim, plain if easy else cf)) for (_, easy), ids in groups.items()]
             return [mesh.MaterialCF({d: gs[i] for ids, gs in out for d in ids}, default=0) for i in range(dim)]
-        if self.on["structure"]:
+        if self.plate:      # stress runs evenly from one face to the other
+            D, P = self.mats(self.solids), self.P2; r = project(CF((P.sm, P.sb)), 6, self.solids); m, b = r[:3], r[3:]; self.R["m"], self.R["b"] = m, b; self.R["s"] = [p + q for p, q in zip(m, b)] + [CF(0)]; E, nu = self.Emod, self.numod
+            energy = lambda q, k: k * ((q[0] ** 2 + q[1] ** 2 - 2 * nu * q[0] * q[1]) / E + 2 * (1 + nu) / E * q[2] ** 2) * w * dx(definedon=D); both = lambda a, c: energy(a, 1) + energy(c, 1 / 3)
+            et = np.array(Integrate(both([m[i] - P.sm[i] for i in range(3)], [b[i] - P.sb[i] for i in range(3)]), mesh, element_wise=True)); tot = Integrate(both(m, b), mesh); self.err["structure"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
+        elif self.on["structure"]:
             D = self.mats(self.solids); nc = 3 if self.job["mode"] == "stress" else 4; r = project(self.sig, nc, self.solids) + [CF(0)] * (4 - nc); self.R["s"] = r
             e = [r[i] - self.sig[i] for i in range(4)]; E, nu = self.Emod, self.numod
             def energy(q): return ((q[0] ** 2 + q[1] ** 2 + q[3] ** 2 - 2 * nu * (q[0] * q[1] + q[1] * q[3] + q[0] * q[3])) / E + 2 * (1 + nu) / E * q[2] ** 2) * w * dx(definedon=D)
@@ -997,7 +1028,8 @@ class Run:
         if "u" in G:
             u = G["u"]; F["speed"] = (sqrt(u[0] ** 2 + u[1] ** 2 + (G["W"] * G["W"] if "W" in G else 0) + 1e-300), self.fluids); F["vx"] = (u[0], self.planar); F["vy"] = (u[1], self.planar); F["p"] = (G["p"], self.planar)
         if "W" in G: F["vz"] = (G["W"], self.axial); F.setdefault("speed", (sqrt(G["W"] * G["W"] + 1e-300), self.axial))
-        if "d" in G:
+        if self.plate: F.update(self.P2.fields())
+        elif "d" in G:
             d = G["d"]; sx, sy, sxy, sz = self.R["s"]; S = self.solids
             m, r = (sx + sy) / 2, sqrt(((sx - sy) / 2) ** 2 + sxy ** 2 + 1e-300)
             vm = sqrt(0.5 * ((sx - sy) ** 2 + (sy - sz) ** 2 + (sz - sx) ** 2) + 3 * sxy ** 2 + 1e-300)
@@ -1048,9 +1080,10 @@ class Run:
         the vertex basis functions only, so mid-edge dofs must be left out."""
         B = self.bnd(edges); n = specialcf.normal(2)
         if qty == "mflux": return self.mag.edge_flux(edges)
-        if qty == "flowrate": return Integrate(self.G["u"] * n * self.w * ds(definedon=B), self.mesh)
-        if qty in ("Rx", "Ry"):
+        if qty == "flowrate": return Integrate(self.G["u"] * n * self.we * ds(definedon=B), self.mesh)
+        if qty in ("Rx", "Ry", "Rz"):
             if self.beam: raise EngineError("probe", "A beam's supports are at its ends, not on this drawing.")
+            if qty == "Rz": return self.P2.push(B)
             sel = np.array(list(self.V.GetDofs(B)), bool); h = self.V.ndof // 2; nv = self.mesh.nv; m = slice(0, nv) if qty == "Rx" else slice(h, h + nv); return float(self.reaction[m][sel[m]].sum())
         if qty in ("Fx", "Fy"):
             r = self.others("u", edges); fu = self.G["u"].space; sel = np.array(list(fu.GetDofs(B)), bool); h = fu.ndof // 2; nv = self.mesh.nv; m = slice(0, nv) if qty == "Fx" else slice(h, h + nv); return float(-r[m][sel[m]].sum())
@@ -1067,6 +1100,8 @@ class Run:
                     if q["region"] in side:
                         Q = self.expr(q["Q"], gf) if q.get("Q") is not None else self.expr(q["P"]) / Integrate(self.w * dx(definedon=self.mats(side)), self.mesh)
                         f += -Q * v * self.w * dx(definedon=self.mats(side))
+                for q in self.faces():
+                    if side[0] in q["regions"]: f += self.expr(q["h"]) * q["sides"] * (gf - self.expr(q["Tinf"])) * v * dx(definedon=self.mats(side))
                 if self.rate is not None: f += self.prop("rho") * self.prop("cp", gf) * self.gain * v * self.w * dx(definedon=self.mats(side))      # what the side takes up itself
                 if "V" in self.G and side[0] in self.conductors: f += -self.prop("sigma", gf) * InnerProduct(grad(self.G["V"]), grad(self.G["V"])) * v * self.w * dx(definedon=self.mats(side))
             return -float(f.Assemble().vec.FV().NumPy()[sel].sum())
@@ -1139,7 +1174,7 @@ class Run:
             return f * m["push"]
         if q == "weight" and not self.beam and self.on["structure"]:
             if any(self.dom[d]["mat"].get("rho") in (None, "") for d in self.solids): raise EngineError("probe", "A material has no density, so its weight isn't known.")
-            return float(Integrate(self.prop("rho", self.G.get("T")) * self.w * dx(definedon=self.mats(self.solids)), self.mesh))
+            return float(Integrate((self.P2.mass if self.plate else self.prop("rho", self.G.get("T")) * self.w) * dx(definedon=self.mats(self.solids)), self.mesh))
         v = {"area": s.get("area"), "I1": s.get("I1"), "I2": s.get("I2"), "J": s.get("J"), "weight": s.get("mass") and s["mass"] * m["length"] * MM}.get(q)
         if v is None: raise EngineError("probe", "This belongs to a beam's section.")
         return float(v)
@@ -1160,7 +1195,7 @@ class Run:
         """Distinct local stress peaks, with how much smoothing changed them."""
         if "svm" not in self.arr: return []
         v = np.nan_to_num(self.arr["svm"], nan=0); sx, sy, sxy, sz = self.sig[0], self.sig[1], self.sig[2], self.sig[3]
-        raw = sqrt(0.5 * ((sx - sy) ** 2 + (sy - sz) ** 2 + (sz - sx) ** 2) + 3 * sxy ** 2 + 1e-300)
+        raw = self.P2.worst() if self.plate else sqrt(0.5 * ((sx - sy) ** 2 + (sy - sz) ** 2 + (sz - sx) ** 2) + 3 * sxy ** 2 + 1e-300)
         tiny = 1e-6; ir = IntegrationRule(points=[(a * (1 - tiny) + tiny / 3, b * (1 - tiny) + tiny / 3) for a, b in ((1, 0), (0, 1), (0, 0), (.5, .5), (0, .5), (.5, 0))], weights=[1 / 6] * 6)   # a hair inside: u/r is 0/0 on the axis
         rv = np.array(raw(self.mesh.MapToAllElements(ir, VOL))).reshape(-1)
         ids = [d["id"] for d in self.job["domains"]]; D = self.mats(self.solids); mean = Integrate(self.F["svm"][0] * self.w * dx(definedon=D), self.mesh) / Integrate(self.w * dx(definedon=D), self.mesh)
@@ -1193,6 +1228,7 @@ class Run:
             tot = 0.0; src = self.on["electric"] and Integrate(self.prop("sigma", self.G["T"]) * InnerProduct(grad(self.G["V"]), grad(self.G["V"])) * self.w * dx(definedon=self.mats(self.conductors)), self.mesh) or 0.0
             for q in self.job.get("sources", []):
                 D = self.mats([q["region"]]); src += Integrate(self.expr(q["Q"], self.G["T"]) * self.w * dx(definedon=D), self.mesh) if q.get("Q") is not None else float(Integrate(self.expr(q["P"]) * dx(definedon=D), self.mesh) / Integrate(CF(1) * dx(definedon=D), self.mesh))
+            for q in self.faces(): into[q["id"]] = -float(Integrate(self.expr(q["h"]) * q["sides"] * (self.G["T"] - self.expr(q["Tinf"])) * dx(definedon=self.mats(q["regions"])), self.mesh))
             out["heat"] = {"generated": float(src), "into": {k: float(v) for k, v in into.items()}}
             if self.rate is not None: out["heat"]["stored"] = float(self.rate[self.rng["T"]][:self.mesh.nv].sum())      # what warming up takes
             if self.on["axial"]: out["heat"]["carriedOut"] = float(sum(c["heat"] for c in self.channels()))
@@ -1200,21 +1236,22 @@ class Run:
                 n = specialcf.normal(2); T0 = float(self.job.get("Tref", 20)); c = out["heat"].get("carriedOut", 0.0)
                 for d in self.planar:
                     es = [e for e in outer if d in self.edge_sides(e)]; m = self.dom[d]["mat"]
-                    if es: c += Integrate(self.expr(m["rho"], self.G["T"]) * self.expr(m["cp"], self.G["T"]) * (self.G["u"] * n) * (self.G["T"] - T0) * self.w * ds(definedon=self.bnd(es)), self.mesh)
+                    if es: c += Integrate(self.expr(m["rho"], self.G["T"]) * self.expr(m["cp"], self.G["T"]) * (self.G["u"] * n) * (self.G["T"] - T0) * self.we * ds(definedon=self.bnd(es)), self.mesh)
                 out["heat"]["carriedOut"] = float(c)
         if self.on["structure"] and not self.beam:
-            h = self.V.ndof // 2; nv = self.mesh.nv; ap = [float(self.loadvec[a:a + nv].sum()) for a in (0, h)]; re = [float(self.reaction[a:a + nv][~self.sfree[a:a + nv]].sum()) for a in (0, h)]
+            h = self.V.ndof // 2; nv = self.mesh.nv; at_ = (0, h, self.V.ndof) if self.plate else (0, h); ap = [float(self.loadvec[a:a + nv].sum()) for a in at_]; re = [float(self.reaction[a:a + nv][~self.sfree[a:a + nv]].sum()) for a in at_]
             out["force"] = {"applied": ap, "reaction": [r_ + sum(q[k] for q in self.grip.values()) for k, r_ in enumerate(re)]}
             if self.grip: out["points"] = self.grip
+            if self.plate: out["force"]["bed"] = self.P2.bedding()
         if self.on["axial"]: out["through"] = self.channels()
         if self.on["flow"]:
-            n = specialcf.normal(2); g = lambda k: float(Integrate(self.G["u"] * n * self.w * ds(definedon=self.bnd(self.edges_of(k))), self.mesh)) if self.edges_of(k) else 0.0
+            n = specialcf.normal(2); g = lambda k: float(Integrate(self.G["u"] * n * self.we * ds(definedon=self.bnd(self.edges_of(k))), self.mesh)) if self.edges_of(k) else 0.0
             i, o = g("inlet"), g("outlet"); out["flow"] = {"in": -i, "out": o}
             best = None
             for g in self.streams:
                 past = self.obstacle(g)
                 if past:      # an open stream round something: judged by the size of that thing and the speed that comes in
-                    q = self.scales(g); es = [e for e in self.edges_of("inlet") if self.edge_sides(e) & set(g)]; um = abs(float(Integrate(self.G["u"] * n * self.w * ds(definedon=self.bnd(es)), self.mesh) / Integrate(self.w * ds(definedon=self.bnd(es)), self.mesh))); Re = q["rho"] * um * past * MM / q["mu"]
+                    q = self.scales(g); es = [e for e in self.edges_of("inlet") if self.edge_sides(e) & set(g)]; um = abs(float(Integrate(self.G["u"] * n * self.we * ds(definedon=self.bnd(es)), self.mesh) / Integrate(self.we * ds(definedon=self.bnd(es)), self.mesh))); Re = q["rho"] * um * past * MM / q["mu"]
                     if best is None or Re / 200 > best["Re"] / best.get("most", 2000): best = dict(Re=float(Re), Dh=float(past), umax=um, past=True, most=200)
                     continue
                 q = self.scales(g); D = self.mats(g); w_ = [e for e in self.walls if self.edge_sides(e) & set(g)]; A = q["L"] ** 2; per = Integrate(CF(1) * ds(definedon=self.bnd(w_)), self.mesh) if w_ else q["L"]
@@ -1227,6 +1264,7 @@ class Run:
     def ccx_deck(self):
         """Same mesh, same loads as a CalculiX input file (structure only)."""
         if not self.on["structure"] or self.beam: return None
+        if self.plate: return self.P2.deck()
         if self.job["physics"].get("largeDeflection"): nl = ", NLGEOM"
         else: nl = ""
         typ = {"stress": "CPS6", "strain": "CPE6", "axi": "CAX6"}[self.job["mode"]]; mesh = self.mesh; nv = mesh.nv; h1 = H1(mesh, order=2, definedon=self.mats(self.solids))      # numbers its unknowns as one direction of the movement does
@@ -1301,7 +1339,7 @@ def solve(job, log=lambda *a: None):
         if n <= (cap or 0): break
         size *= max(1.03, (n / cap) ** 0.66); r.mesh = build_mesh(job, size); r.meta["eased"] = size / job["mesh"].get("scale", 1.0)
     r.job = job = {**job, "mesh": {**job["mesh"], "scale": size}}
-    r.w = 2 * math.pi * x if r.axi else CF(job["thickness"] * MM); r.tick("mesh", t); passes = int(job["mesh"].get("adapt", 0)); hist = []; base = job.get("sources", [])
+    r.thick(); r.tick("mesh", t); passes = int(job["mesh"].get("adapt", 0)); hist = []; base = job.get("sources", [])
     L = max(abs(c) for s in job["segs"] for p in s["pts"] for c in p) or 1.0; r.tolp = L * 1e-6
     if job.get("time"):
         import march; most = max(24, int(4e7 / (64 * (r.mesh.nv + r.mesh.nedge)))) if cap else 1e9      # a phone keeps at most about 40 MB of moments

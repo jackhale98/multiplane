@@ -19,6 +19,8 @@ export const LIBRARY = {      // typical handbook values near room temperature
   copper: S('Copper, half-hard', '#d08c60', { E: '117', nu: '0.34', alpha: '16.5', yield: '250', k: '400', rho: '8960', cp: '385', sigma: '58/(1+0.0039*(T-20))' }),
   nickel: S('Nickel', '#c9b98a', { E: '200', nu: '0.31', alpha: '13.4', yield: '300', k: '90', rho: '8900', cp: '445', sigma: '14/(1+0.006*(T-20))' }),
   nylon: S('Nylon PA66', '#d9c9a3', { E: '2.8', nu: '0.4', alpha: '80', yield: '60', k: '0.25', rho: '1140', cp: '1670' }),
+  fr4: S('Circuit board FR-4', '#7fa58a', { E: '22', nu: '0.15', alpha: '15', k: '0.8', rho: '1850', cp: '1150' }),
+  glass: S('Window glass', '#a9cfc9', { E: '70', nu: '0.22', alpha: '9', k: '1', rho: '2500', cp: '840' }),
   silicon: S('Silicon', '#7d7f9c', { E: '160', nu: '0.22', alpha: '2.6', k: '148', rho: '2330', cp: '700' }),
   lamination: S('Electrical steel M330-50A', '#7f93a8', { E: '200', nu: '0.29', alpha: '12', yield: '350', k: '24.3', rho: '7610', cp: '460', sigma: '1.81', layered: true, bh: LAMINATION }),
   winding: S('Copper winding', '#c97b4a', { E: '15', nu: '0.35', alpha: '18', k: '1', rho: '6000', cp: '400', sigma: '58/(1+0.0039*(T-20))', layered: true }),
@@ -35,17 +37,24 @@ export const LIBRARY = {      // typical handbook values near room temperature
 const XY = ['x', 'y'];
 export const CONDITIONS = {
   fixed: ['structure', 'Fixed', 'Holds the edge still in every direction.', []],
+  hinge: ['structure', 'Resting support', 'Rests on something that keeps the edge at its height but lets it tilt, such as a ledge or a frame.', []],
   roller: ['structure', 'Roller / symmetry', 'Edge can slide along itself but not through its own line. Also use it on a cut through a symmetric part.', []],
-  displacement: ['structure', 'Set movement', 'Moves the edge by a known amount. Leave one blank to let that direction move freely.', [['ux', 'Sideways', 'mm', 1, '0', XY, true], ['uy', 'Up', 'mm', 1, '', XY, true]]],
+  displacement: ['structure', 'Set movement', 'Moves the edge by a known amount. Leave one blank to let that direction move freely.', [['ux', 'Sideways', 'mm', 1, '0', XY, true], ['uy', 'Up', 'mm', 1, '', XY, true], ['uz', 'Towards you', 'mm', 1, '', XY, true]]],
   pressure: ['structure', 'Pressure', 'Pushes on the edge at right angles.', [['p', 'Pressure', 'MPa', 1e6, '1', XY]]],
-  force: ['structure', 'Force', 'A total force, spread evenly along the edge. It can also act on a corner or a point.', [['Fx', 'Sideways', 'N', 1, '0', []], ['Fy', 'Up', 'N', 1, '-1000', []]]],
-  traction: ['structure', 'Load per area', 'A load in a set direction, which may vary along the edge.', [['tx', 'Sideways', 'MPa', 1e6, '0', XY], ['ty', 'Up', 'MPa', 1e6, '-1', XY]]],
+  force: ['structure', 'Force', 'A total force, spread evenly along the edge. It can also act on a corner or a point.', [['Fx', 'Sideways', 'N', 1, '0', []], ['Fy', 'Up', 'N', 1, '-1000', []], ['Fz', 'Towards you', 'N', 1, '0', []]]],
+  traction: ['structure', 'Load per area', 'A load in a set direction, which may vary along the edge.', [['tx', 'Sideways', 'MPa', 1e6, '0', XY], ['ty', 'Up', 'MPa', 1e6, '-1', XY], ['tz', 'Towards you', 'MPa', 1e6, '0', XY]]],
+  moment: ['structure', 'Bending moment', 'Turns the edge, as a stiff arm bolted to it would. A plus value stretches the front face and pushes the back face together.', [['M', 'Along the whole edge', 'N·m', 1, '1', []]]],
   spring: ['structure', 'Elastic bed', 'Rests on something springy, such as a gasket or soil.', [['k', 'Stiffness', 'MPa/mm', 1e9, '10', []]]],
+  face: ['structure', 'Face pressure', 'Pushes on the whole face of a region, such as wind, water or a vacuum behind it.', [['p', 'Pressure', 'kPa', 1e3, '1', XY]]],
+  bed: ['structure', 'Soft backing', 'The region rests on something springy, such as foam or soil. It holds on both ways, as if glued.', [['k', 'Stiffness', 'kPa/mm', 1e6, '10', []]]],
+  cargo: ['structure', 'Carried mass', 'Things fixed to the region, such as parts on a circuit board. They add weight and slow down vibration, but no stiffness.', [['m', 'Mass', 'g', 1e-3, '50', []]]],
+  warp: ['structure', 'Warmer front', 'The front face is warmer than the back, so the region wants to bulge towards you.', [['dT', 'Front is warmer by', '°C', 1, '10', XY]]],
   temperature: ['heat', 'Temperature', 'Keeps the edge at this temperature.', [['T', 'Temperature', '°C', 1, '20', XY]]],
   convection: ['heat', 'Convection', 'Loses heat to surrounding air or liquid that is not modelled. Still air is about 5 to 10, a fan 25 to 100, water 500 or more.', [['h', 'Coefficient', 'W/m²·K', 1, '10', XY], ['Tinf', 'Surroundings', '°C', 1, '20', XY]]],
   heatflux: ['heat', 'Heat per area', 'Heat entering through the edge.', [['q', 'Heat flux', 'W/m²', 1, '1000', XY]]],
   heatpower: ['heat', 'Heat', 'A total amount of heat entering through the edge.', [['P', 'Power', 'W', 1, '10', []]]],
   radiation: ['heat', 'Radiation', 'Radiates to surroundings.', [['eps', 'Emissivity', '', 1, '0.9', []], ['Tamb', 'Surroundings', '°C', 1, '20', []]]],
+  faceair: ['heat', 'Face cooling', 'The front and the back of the region lose heat to air or liquid that is not modelled. Still air is about 5 to 10, a fan 25 to 100.', [['h', 'Coefficient', 'W/m²·K', 1, '10', XY], ['Tinf', 'Surroundings', '°C', 1, '20', XY]]],
   inlet: ['flow', 'Inlet', 'Fluid enters here at this average speed.', [['U', 'Average speed', 'm/s', 1, '0.1', []], ['T', 'Temperature', '°C', 1, '20', []]]],
   outlet: ['flow', 'Outlet', 'Fluid can leave here.', [['p', 'Pressure', 'Pa', 1, '0', []]]],
   slip: ['flow', 'Symmetry / no friction', 'Fluid slides along this edge freely. Use it for a symmetry line.', []],
@@ -57,22 +66,34 @@ export const CONDITIONS = {
   magnet: ['magnetic', 'Magnet', 'A permanent magnet. The arrow runs from its south pole to its north pole.', [['angle', 'Angle', '°', 1, '45', []], ['x', 'Centre, x', 'mm', 1, '0', []], ['y', 'Centre, y', 'mm', 1, '0', []]]],
   mirror: ['magnetic', 'Mirror line', 'The rest of a symmetric part lies on the other side of this edge, and need not be drawn.', []],
 };
-export const ON_REGION = ['through', 'coil', 'magnet'];      // these go on regions, the others on edges
+export const ON_FACE = ['face', 'bed', 'cargo', 'warp', 'faceair'];      // what acts on the front or the back of a flat part
+export const ON_REGION = ['through', 'coil', 'magnet', ...ON_FACE];      // these go on regions, the others on edges
+// Some conditions only make sense for some shapes. `offered` says whether one works with the shape of the project.
+const ONLY = { hinge: ['plate'], moment: ['plate'], face: ['plate'], bed: ['plate'], cargo: ['plate'], warp: ['plate'], faceair: ['plate', 'stress'] };
+export const offered = (kind, mode) => !ONLY[kind] || ONLY[kind].includes(mode);
+export const worksWith = kind => (ONLY[kind] || []).map(k => MODES[k][0]).join(' or ');
+const PLATED = { fixed: ['Fixed', 'Clamps the edge. It can\'t move or tilt.'], roller: ['Symmetry line', 'The other half of a symmetric plate lies on the far side of this edge and need not be drawn.'], pressure: ['Pressure on the edge', 'Pushes on the narrow side of the plate, within the page. For wind or water on its front, select the region instead.'] };
+export const labelOf = (kind, mode) => mode === 'plate' && PLATED[kind]?.[0] || CONDITIONS[kind][1];
+export const helpOf = (kind, mode) => mode === 'plate' && PLATED[kind]?.[1] || CONDITIONS[kind][2];
+// what a new condition starts with; on a plate, loads start out of the page
+const LYING = { force: { Fy: '0', Fz: '-100' }, traction: { ty: '0', tz: '-0.1' }, displacement: { ux: '', uz: '0' } };
+export const startOf = (kind, mode) => ({ ...Object.fromEntries(CONDITIONS[kind][3].map(([k, , , , d]) => [k, d])), ...(mode === 'plate' && LYING[kind]) });
+export const SIDES = { both: 'Both', front: 'Front', back: 'Back' };
 export const POLES = { 90: 'up', 0: 'to the right', '-90': 'down', 180: 'to the left', angle: 'at an angle', out: 'away from a centre', in: 'towards a centre' };
 export const MIRROR = { along: 'runs along it', across: 'crosses it squarely' };
 // These also work on a single point. A shared force is split equally between its points.
 export const DRIVE = { speed: ['U', 'Speed'], rate: ['Q', 'Flow rate'], drop: ['G', 'Pressure drop'] };      // what sets the flow along a channel
 // `timed`: the project follows changes over time, where a coil can also be fed with a voltage or be one solid bar
-export const fieldsOf = (b, ph, timed) => CONDITIONS[b.kind][3].filter(([k]) => b.kind === 'coil' ? { N: !(timed && b.solid), fill: !(timed && b.solid), I: !(timed && b.feed === 'voltage'), U: timed && b.feed === 'voltage', Rx: timed && b.feed === 'voltage' }[k] : b.kind === 'inlet' && k === 'T' ? ph.heat : b.kind === 'magnet' ? k === 'angle' ? b.pole === 'angle' : ['out', 'in'].includes(b.pole) && ph.mode !== 'axi' : b.kind !== 'through' ? true : k === 'T' || k === 'at' ? ph.heat : k === DRIVE[b.drive || 'speed'][0]);      // the ones that count now
-export const AT_POINT = { fixed: 'Holds the point still. The part can still turn about it.', displacement: 'Moves the point by a known amount. Leave one blank to let that direction move freely.', force: 'A total force. If it has several points, they share it equally.' };
+export const fieldsOf = (b, ph, timed) => CONDITIONS[b.kind][3].filter(([k]) => ['Fz', 'tz', 'uz'].includes(k) ? ph.mode === 'plate' : b.kind === 'coil' ? { N: !(timed && b.solid), fill: !(timed && b.solid), I: !(timed && b.feed === 'voltage'), U: timed && b.feed === 'voltage', Rx: timed && b.feed === 'voltage' }[k] : b.kind === 'inlet' && k === 'T' ? ph.heat : b.kind === 'magnet' ? k === 'angle' ? b.pole === 'angle' : ['out', 'in'].includes(b.pole) && ph.mode !== 'axi' : b.kind !== 'through' ? true : k === 'T' || k === 'at' ? ph.heat : k === DRIVE[b.drive || 'speed'][0]);      // the ones that count now
+export const AT_POINT = { fixed: 'Holds the point still. The part can still turn about it.', hinge: 'Holds the point at its height. The plate can still tilt there.', displacement: 'Moves the point by a known amount. Leave one blank to let that direction move freely.', force: 'A total force. If it has several points, they share it equally.' };
 // field -> [label, unit shown, SI -> shown, physics, needs]
 export const FIELDS = {
-  svm: ['Von Mises stress', 'MPa', 1e-6, 'structure'], s1: ['Largest tension', 'MPa', 1e-6, 'structure'], s3: ['Largest compression', 'MPa', 1e-6, 'structure'], umag: ['Movement', 'mm', 1e3, 'structure'], ux: ['Movement sideways', 'mm', 1e3, 'structure'], uy: ['Movement up', 'mm', 1e3, 'structure'], sxx: ['Stress in x', 'MPa', 1e-6, 'structure'], syy: ['Stress in y', 'MPa', 1e-6, 'structure'], sxy: ['Shear stress', 'MPa', 1e-6, 'structure'], szz: ['Stress out of plane', 'MPa', 1e-6, 'structure'], sf: ['Safety factor on yield', '', 1, 'structure'],
+  svm: ['Von Mises stress', 'MPa', 1e-6, 'structure'], svf: ['Von Mises stress, front', 'MPa', 1e-6, 'structure', 'plate'], svb: ['Von Mises stress, back', 'MPa', 1e-6, 'structure', 'plate'], s1: ['Largest tension', 'MPa', 1e-6, 'structure'], s3: ['Largest compression', 'MPa', 1e-6, 'structure'], umag: ['Movement', 'mm', 1e3, 'structure'], ux: ['Movement sideways', 'mm', 1e3, 'structure'], uy: ['Movement up', 'mm', 1e3, 'structure'], uz: ['Movement towards you', 'mm', 1e3, 'structure', 'plate'], sxx: ['Stress in x', 'MPa', 1e-6, 'structure'], syy: ['Stress in y', 'MPa', 1e-6, 'structure'], sxy: ['Shear stress', 'MPa', 1e-6, 'structure'], bxx: ['Stress in x, back', 'MPa', 1e-6, 'structure', 'plate'], byy: ['Stress in y, back', 'MPa', 1e-6, 'structure', 'plate'], bxy: ['Shear stress, back', 'MPa', 1e-6, 'structure', 'plate'], mxx: ['Bending moment in x', 'N·m/m', 1, 'structure', 'plate'], myy: ['Bending moment in y', 'N·m/m', 1, 'structure', 'plate'], mxy: ['Twisting moment', 'N·m/m', 1, 'structure', 'plate'], szz: ['Stress out of plane', 'MPa', 1e-6, 'structure'], sf: ['Safety factor on yield', '', 1, 'structure'],
   B: ['Magnetic field', 'T', 1, 'magnetic'], Bx: ['Field sideways', 'T', 1, 'magnetic'], By: ['Field up', 'T', 1, 'magnetic'], H: ['Field strength H', 'kA/m', 1e-3, 'magnetic'], mur: ['Permeability in use', '× air', 1, 'magnetic'], Jc: ['Current density in the metal', 'A/mm²', 1e-6, 'magnetic'], demag: ['Magnet strength used up', '%', 100, 'magnetic'],
   T: ['Temperature', '°C', 1, 'heat'], q: ['Heat flux', 'kW/m²', 1e-3, 'heat'], speed: ['Flow speed', 'm/s', 1, 'flow'], vz: ['Speed through the page', 'm/s', 1, 'flow'], vx: ['Speed in x', 'm/s', 1, 'flow'], vy: ['Speed in y', 'm/s', 1, 'flow'], p: ['Fluid pressure', 'Pa', 1, 'flow'], J: ['Current density', 'A/mm²', 1e-6, 'electric'], V: ['Voltage', 'V', 1, 'electric'],
 };
 export const TOTALS = {
-  Rx: ['Support force sideways', 'N', 1, 'structure'], Ry: ['Support force up', 'N', 1, 'structure'], heat: ['Heat in through edge', 'W', 1, 'heat'], Fx: ['Fluid force sideways (drag)', 'N', 1, 'flow'], Fy: ['Fluid force up (lift)', 'N', 1, 'flow'], flowrate: ['Flow rate out', 'cm³/s', 1e6, 'flow'], current: ['Current in through edge', 'A', 1, 'electric'], mflux: ['Magnetic flux through edge', 'mWb', 1e3, 'magnetic'],
+  Rx: ['Support force sideways', 'N', 1, 'structure'], Ry: ['Support force up', 'N', 1, 'structure'], Rz: ['Support force towards you', 'N', 1, 'structure', 'plate'], heat: ['Heat in through edge', 'W', 1, 'heat'], Fx: ['Fluid force sideways (drag)', 'N', 1, 'flow'], Fy: ['Fluid force up (lift)', 'N', 1, 'flow'], flowrate: ['Flow rate out', 'cm³/s', 1e6, 'flow'], current: ['Current in through edge', 'A', 1, 'electric'], mflux: ['Magnetic flux through edge', 'mWb', 1e3, 'magnetic'],
 };
 export const CHANNEL = {      // of a whole channel with flow through the page
   tflow: ['Flow rate', 'L/min', 6e4, 'flow'], tdrop: ['Pressure drop', 'kPa/m', 1e-3, 'flow'], tre: ['Reynolds number', '', 1, 'flow'], theat: ['Heat taken', 'W', 1, 'heat'], tbulk: ['Coolant temperature', '°C', 1, 'heat'], twarm: ['Coolant warms by', '°C/m', 1, 'heat'], thtc: ['Heat transfer coefficient', 'W/m²·K', 1, 'heat'],
@@ -89,10 +110,10 @@ export const WHOLE = {      // of the part or beam as a whole
 export const OWN = { ...CHANNEL, ...PULL, ...WOUND };      // totals of whole regions
 export const QTY = { ...FIELDS, ...TOTALS, ...OWN, ...WHOLE };
 // what a field is called depends on what is out of the page
-export const nameOf = (k, mode) => mode === 'axi' && k === 'szz' ? 'Hoop stress' : mode === 'beam' && { szz: 'Stress along the beam', umag: 'Section squash', ux: 'Section squash sideways', uy: 'Section squash up' }[k] || QTY[k][0];
+export const nameOf = (k, mode) => mode === 'axi' && k === 'szz' ? 'Hoop stress' : mode === 'plate' && { sxx: 'Stress in x, front', syy: 'Stress in y, front', sxy: 'Shear stress, front' }[k] || mode === 'beam' && { szz: 'Stress along the beam', umag: 'Section squash', ux: 'Section squash sideways', uy: 'Section squash up' }[k] || QTY[k][0];
 export const ENDS = { pp: 'Pinned at both ends', ff: 'Fixed at both ends', fp: 'Fixed and pinned', fc: 'Fixed and free', free: 'Free at both ends' };
 export const ENDHELP = { pp: 'The ends can turn but can\'t move sideways or twist round, as with a single bolt.', ff: 'The ends can\'t turn or move sideways, as when welded to something much stiffer.', fp: 'One end is fixed. The other can turn but not move sideways.', fc: 'One end is fixed and the other hangs free, as with a flagpole or a shelf arm. Whatever pushes on the free end is taken to keep the section in shape there.', free: 'Nothing holds the ends, as with a part hung on strings for a test. Only frequencies can be found.' };
 export const AGG = { max: 'Highest', min: 'Lowest', avg: 'Average', total: 'Total' };
-export const MODES = { stress: ['Thin plate', 'Flat part, free to get thinner or thicker (plane stress).'], strain: ['Long section', 'A slice of something long that can\'t get longer, such as a buried pipe or a dam (plane strain).'], axi: ['Round part', 'Spun around the vertical axis x = 0 (axisymmetric).'], beam: ['Beam', 'The drawing is the cross-section of a beam that runs into the page. Finds what bends, twists or buckles it, and how it vibrates.'] };
+export const MODES = { stress: ['Thin plate', 'Flat part, loaded and moving within the page only (plane stress).'], plate: ['Bending plate', 'Flat part that also bends out of the page, such as a cover, a panel or a circuit board.'], strain: ['Long section', 'A slice of something long that can\'t get longer, such as a buried pipe or a dam (plane strain).'], axi: ['Round part', 'Spun around the vertical axis x = 0 (axisymmetric).'], beam: ['Beam', 'The drawing is the cross-section of a beam that runs into the page. Finds what bends, twists or buckles it, and how it vibrates.'] };
 export const fmt = (v, d = 4) => { if (v === null || v === undefined || Number.isNaN(v)) return '–'; if (!Number.isFinite(v)) return v > 0 ? '∞' : '−∞'; const a = Math.abs(v); if (a < 1e-60) return '0'; if ( (a >= 1e6 || a < 1e-4)) { const [m, e] = v.toExponential(Math.max(0, d - 2)).split('e'); return `${m.replace('-', '−')}×10${[...String(+e)].map(c => '⁰¹²³⁴⁵⁶⁷⁸⁹'[c] || '⁻').join('')}`; } const s = a === 0 ? '0' : a >= 1e4 ? (+v.toPrecision(d)).toLocaleString('en') : String(+v.toPrecision(d)); return s.replace('-', '−'); };
 export const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').replace(/^(\d)/, '_$1') || 'm';

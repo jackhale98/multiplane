@@ -375,13 +375,13 @@ def beam(r, freq, buck, count, draw=True):
 
 def run(r):
     """Finds the shapes and hands them over: numbers for the page, movement at every sample point for the drawing."""
-    j = r.job["modes"]; freq, buck, count = bool(j.get("freq")), bool(j.get("buckling")), max(1, min(int(j.get("count") or 6), 12)); t = time.time(); o = beam(r, freq, buck, count, not j.get("lean")) if r.beam else in_page(r, freq, buck, count); arrays = {}
+    j = r.job["modes"]; freq, buck, count = bool(j.get("freq")), bool(j.get("buckling")), max(1, min(int(j.get("count") or 6), 12)); t = time.time(); o = beam(r, freq, buck, count, not j.get("lean")) if r.beam else r.P2.shapes(freq, buck, count) if r.plate else in_page(r, freq, buck, count); arrays = {}
     if r.beam and j.get("lean"): return o, arrays
     ir = IntegrationRule(points=[(1, 0), (0, 1), (0, 0), (.5, .5), (0, .5), (.5, 0)], weights=[1 / 6] * 6); mp = r.mesh.MapToAllElements(ir, VOL)
     for k, a in (("frequencies", "f"), ("buckling", "b")):
         for i, q in enumerate(o.get(k, [])):
-            v = np.array(q.pop("cf")(mp)).reshape(-1, 2); big = max(float(np.abs(np.nan_to_num(v)).max()), 1e-300)
-            for c in (0, 1): arrays[f"{a}{i}{'xy'[c]}"] = (v[:, c] / big).astype(np.float32)
+            q.pop("own", None); v = np.array(q.pop("cf")(mp)).reshape(-1, 3 if r.plate else 2); big = max(float(np.abs(np.nan_to_num(v)).max()), 1e-300)
+            for c in range(v.shape[1]): arrays[f"{a}{i}{'xyw'[c]}"] = (v[:, c] / big).astype(np.float32)
             if "whole" in q: w = q.pop("whole"); q["slices"] = w.shape[1]; arrays[f"{a}{i}z"] = w.reshape(-1); arrays[f"{a}{i}e"] = q.pop("face").reshape(-1)
     for k, v in o.pop("draw", {}).items(): arrays["beam_" + k] = np.ascontiguousarray(v)
     r.tick("shapes", t); return o, arrays

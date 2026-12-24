@@ -12,7 +12,7 @@ export const SIGNALS = {
 };
 // Which value of a condition the pattern works on. Where there is a choice, the first is the usual one.
 export const VARIES = {
-  displacement: [['', 'Movement', ['ux', 'uy']]], pressure: [['', 'Pressure', ['p']]], force: [['', 'Force', ['Fx', 'Fy']]], traction: [['', 'Load', ['tx', 'ty']]], temperature: [['', 'Temperature', ['T']]], convection: [['Tinf', 'Surroundings', ['Tinf']], ['h', 'Coefficient', ['h']]], heatflux: [['', 'Heat', ['q']]], heatpower: [['', 'Heat', ['P']]], radiation: [['', 'Surroundings', ['Tamb']]],
+  displacement: [['', 'Movement', ['ux', 'uy', 'uz']]], pressure: [['', 'Pressure', ['p']]], force: [['', 'Force', ['Fx', 'Fy', 'Fz']]], traction: [['', 'Load', ['tx', 'ty', 'tz']]], moment: [['', 'Moment', ['M']]], face: [['', 'Pressure', ['p']]], warp: [['', 'Difference', ['dT']]], faceair: [['Tinf', 'Surroundings', ['Tinf']], ['h', 'Coefficient', ['h']]], temperature: [['', 'Temperature', ['T']]], convection: [['Tinf', 'Surroundings', ['Tinf']], ['h', 'Coefficient', ['h']]], heatflux: [['', 'Heat', ['q']]], heatpower: [['', 'Heat', ['P']]], radiation: [['', 'Surroundings', ['Tamb']]],
   inlet: [['U', 'Speed', ['U']], ['T', 'Temperature', ['T']]], outlet: [['', 'Pressure', ['p']]], movingwall: [['', 'Speed', ['U']]], voltage: [['', 'Voltage', ['V']]], current: [['', 'Current', ['I']]], coil: [['', 'Current', ['I', 'U']]],
 };
 export const WARM = new Set(['T', 'Tinf', 'Tamb']);      // on a temperature, 0% is the starting temperature and 100% the value given

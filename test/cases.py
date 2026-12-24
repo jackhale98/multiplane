@@ -83,6 +83,11 @@ def adaptive():   # a mesh far too coarse for the hole, left to refine itself
     j = plate_hole(25); j["mesh"].update(adapt=4, maxdofs=60000)
     for s in j["segs"]: s["h"] = None
     return j
+def flat(size=1000, t=2.0, **k):      # a square plate that bends out of the page, pushed on its face and resting on its edges
+    n = ["s", "e", "n", "w"]; return job(poly([[0, 0], [size, 0], [size, size], [0, size]], n), [("r", mat(E=200e9, nu=.3, rho=7850.0))], [dict(kind="hinge", edges=n)], [P("w", "point", "uz", x=size / 2, y=size / 2), P("m", "point", "mxx", x=size / 2, y=size / 2), P("R", "edge", "Rz", agg="total", edges=n)], "plate", t, size / 8, dict(structure=True), face=[dict(regions=["r"], p=1e3)], **k)
+def drum():       # the same held all round and shaken
+    j = flat(modes=dict(freq=True, count=4)); j.pop("face"); j["bcs"] = [dict(kind="fixed", edges=["s", "e", "n", "w"])]; j["probes"] = [dict(id=f"f{i}", kind="whole", qty="freq", n=i) for i in (1, 2)]; return j
+_D = 200e9 * .002 ** 3 / 12 / (1 - .3 ** 2)
 
 def howland(l):                     # Heywood's fit, gross-section factor
     n = 1 - l; return (2 + .284 * n - .6 * n ** 2 + 1.32 * n ** 3) / n
@@ -103,6 +108,8 @@ CHECKS = {   # name -> (builder, [(label, fn(probe values), reference, tolerance
  "lid-driven cavity Re=100 (Marchi)": (lid, [("strongest return flow", lambda v: v["u"], -.214042, .01), ("strongest upward flow", lambda v: v["v"], .179573, .01)]),
  "half channel with a symmetry line": (halfchannel, [("pressure drop Pa", lambda v: v["dp"], 120.0, .002), ("centreline / average", lambda v: v["um"] / .1, 1.5, .002)]),
  "block on an elastic bed": (bed, [("sinks by mm", lambda v: v["u"] * 1e3, -.1, 1e-4)]),
+ "plate resting on its edges (Timoshenko)": (flat, [("dent in the middle mm", lambda v: v["w"] * 1e3, 4062.35 / _D, .002), ("bending moment there", lambda v: v["m"], 47.8864, .002), ("edges carry the load, N", lambda v: v["R"], -1000.0, 1e-6)]),
+ "frequencies of a plate held all round (Leissa)": (drum, [("first, Hz", lambda v: v["f1"], 35.985 / 2 / math.pi * math.sqrt(_D / 15.7), .002), ("second, Hz", lambda v: v["f2"], 73.394 / 2 / math.pi * math.sqrt(_D / 15.7), .003)]),
  "self-refining mesh, plate with hole": (adaptive, [("stress concentration", lambda v: v["kt"] / 1e6, howland(.2), .012)]),
  "large deflection cantilever (elastica)": (elastica, [("tip rise / L", lambda v: v["uy"] / .2, .3017, .005), ("tip shortening / L", lambda v: -v["ux"] / .2, .0564, .01)]),
 }

@@ -35,6 +35,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `py/engine.py` | The physics, written for NGSolve |
 | `py/magnetics.py` | Magnetic fields, and the open space around the part |
 | `py/march.py`, `js/time.js`, `js/clock.js` | Steps through time, how a load varies, and the time bar |
+| `py/plates.py`, `js/sheet.js`, `js/tilt.js` | Plates that bend out of the page, and the tilted view of them |
 | `py/modes.py`, `js/shapes.js` | Natural frequencies and buckling, and how they are named and drawn |
 | `native/mf.c`, `js/linear.js`, `js/thread.js` | Multicore solver for the equations, and the browser side of it |
 | `sw.js` | Offline use, and the page headers that allow several cores |
@@ -47,6 +48,19 @@ Opening the file directly does not work, because browsers block workers and WebA
 - The two combine in one channel, for example when warm fluid also rises while it runs through.
 
 Through the page, the answer is for flow that has settled. Nearer the entry a real channel transfers more heat and loses more pressure; the app says how far that reaches. Turbulence uses a mixing-length model for smooth walls. In round pipes at Reynolds numbers from 10,000 to 30,000 it comes within about 5% of handbook friction and heat transfer. In a square channel it comes out up to 10% low, because it leaves out the weak swirls in the corners. Below 4,000 it is rougher, and the app warns.
+
+## Plates that bend out of the page
+
+Choose the shape **Bending plate** for a cover, a panel or a circuit board. The drawing is the plate seen from the front, and it can bend towards you and away.
+
+- **Loads**: pressure on a face, a force or a movement out of the page, a bending moment along an edge, gravity in any direction, and a front that is warmer than the back.
+- **Supports**: fixed, resting (stays at its height but may tilt), a mirror line, or a soft backing under a whole region.
+- **Regions** can have their own thickness, carry extra mass such as components, and lose heat through their faces.
+- **Results** are shown at an angle or flat, with stress on the front and the back, bending moments, frequencies, buckling and change over time. All other physics except magnetics works on it too.
+
+The plate model includes shear through the thickness, so it holds from thin sheets to parts about four times as wide as they are thick. Switch **Large movement** on once it bends by more than about half its thickness; the app says when. Regions of different thickness share the same middle plane, so a thicker one stands out equally on both faces. A stiffener on one side only is stiffer than that.
+
+Movements, moments and frequencies come within 0.2% of the textbook answers tried. Against shell elements in CalculiX the movement differs by about 1%. For a plate that is warmer in front it is 5%, and there CalculiX's own answer still comes closer as its mesh gets finer.
 
 ## Natural frequencies and buckling
 
@@ -107,6 +121,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings.
 | `node test/points.mjs` | Placing points, loads and supports on points and corners, and that every arrow points the way the solver pushes |
 | `python3 test/systems.py` | Twenty-three systems unlike the examples: several solids, several fluids, separate bodies, flow through the page. Known answers, and heat and force balances |
 | `python3 test/shapes.py` | Frequencies and buckling: textbook answers, and CalculiX on the same mesh and as 3D beams (needs `ccx`). Add `known`, `flat` or `beams` to run one part |
+| `python3 test/bending.py` | Plates: textbook answers, and CalculiX with shells and with a 3D model (needs `ccx`). Add part of a group's name to run only that |
 | `python3 test/magnets.py` | Magnetics: textbook answers, mirror lines, heat and stress from a coil, and the same magnet in GetDP (needs `getdp`). Add part of a group's name to run only that |
 | `python3 test/overtime.py` | Change over time: textbook answers, runs that must settle to the steady answer, and induced currents in GetDP (needs `getdp`). The swirl test takes two minutes. Add part of a test's name to run only that |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`) |
@@ -119,7 +134,8 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 - Magnetics: no iron loss from laminations, and nothing that moves through the field. Iron keeps no magnetism of its own, and magnets are taken as linear. A flat part is treated as a slice of a long one, so the field that spreads at its two faces is left out. Current from the electric physics makes no magnetic field; use a coil.
 - Incompressible flow, and smooth (laminar) when it runs in the page. No rough walls, boiling or free surfaces.
 - Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
-- Frequencies and buckling: flat parts that bend out of the page and round parts that go oval are not covered. A beam has the same section and bending moment all along, no twisting load, and doesn't bend under its own weight. Fluid pressure is not passed to it.
+- Plates are flat to begin with: no curved shells, folds or one-sided ribs. Magnetics doesn't work on them.
+- Frequencies and buckling: round parts that go oval are not covered. A beam has the same section and bending moment all along, no twisting load, and doesn't bend under its own weight. Fluid pressure is not passed to it.
 - Elastic materials. No plasticity, contact or fatigue.
 - Flow and heat push on the structure, but the moving structure does not change the flow.
 - CalculiX is export only. It models a thin plate as a 3D slab, so an exported plate can show peaks a few percent different from the ones here. The gap shrinks with thinner plates and finer meshes.

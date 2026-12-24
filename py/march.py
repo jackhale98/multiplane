@@ -152,8 +152,8 @@ class Solid:
     """Parts whose own mass holds them back: M d'' + C d' + K d = loads. The unknowns of a step are the movement and its speed.
     Damping is a share of what would stop every swing, the same for the slowest swing and one four times as quick, less in between."""
     def __init__(self, run, extra):
-        r = self.r = run; self.__dict__.update(r.solid); c = r.clock; V, S, vec = self.V, self.S, self.vec; u, v = V.TnT(); self.extra = extra; self.n = V.ndof; self.M = BilinearForm(V); self.M += r.prop("rho") * InnerProduct(u, v) * self.w * dx(definedon=self.D); self.M += 0 * InnerProduct(Grad(u), Grad(v)) * dx(definedon=self.D); self.M.Assemble()
-        self.res = vec.copy(); self.t1, self.t2 = self.gf.vec.CreateVector(), self.gf.vec.CreateVector(); self.idx = S.idx; bcs = [b for b in r.job["bcs"] if b["kind"] in ("pressure", "traction", "force", "displacement")]; self.timed = bool(extra) or "T" in r.G or moves(bcs); self.held_ = None; self.fv = None
+        r = self.r = run; self.__dict__.update(r.solid); c = r.clock; V, S, vec = self.V, self.S, self.vec; u, v = V.TnT(); self.extra = extra; self.n = V.ndof; self.M = BilinearForm(V); self.M += (self.inertia(u, v) if r.plate else r.prop("rho") * InnerProduct(u, v) * self.w) * dx(definedon=self.D); self.M += (r.P2.nothing(u, v) if r.plate else 0 * InnerProduct(Grad(u), Grad(v))) * dx(definedon=self.D); self.M.Assemble()
+        self.res = vec.copy(); self.t1, self.t2 = self.gf.vec.CreateVector(), self.gf.vec.CreateVector(); self.idx = S.idx; bcs = [b for b in r.job["bcs"] if b["kind"] in ("pressure", "traction", "force", "displacement", "moment")] + r.job.get("face", []) + r.job.get("warps", []); self.timed = bool(extra) or "T" in r.G or moves(bcs); self.held_ = None; self.fv = None
         c.set(0); vec[:] = 0; T = r.G.get("T"); calm = c.settled.get("structure"); hold = T.vec.FV().NumPy().copy() if T is not None else None
         if not calm and T is not None: T.vec.FV().NumPy()[:] = float(r.job.get("Tref", 20))
         if calm: f0 = self.load()
@@ -171,7 +171,7 @@ class Solid:
             full[self.idx] = z; m = self.mul(self.M.mat, full); d = S.again(m); k = float(z @ m[self.idx]) / float(d @ m[self.idx]); z = d / np.abs(d).max(); done = abs(k - w1) < 1e-7 * abs(k); w1 = k
             if done: break
         self.w1 = math.sqrt(max(w1, 0)); D = c.damping; self.al, self.be = (0.0, 2 * D / self.w1) if self.adrift else (2 * D * self.w1 * 4 / 5, 2 * D / (5 * self.w1));      # drifting off must not be held back
-        self.f1 = self.w1 / 2 / math.pi; self.h = None; self.seen = 0.0; self.made = 0; self.at = np.r_[slice(0, r.mesh.nv), slice(self.n // 2, self.n // 2 + r.mesh.nv)]
+        self.f1 = self.w1 / 2 / math.pi; self.h = None; self.seen = 0.0; self.made = 0; self.at = self.at_()
     def first_swing(self, shift, m=12):
         """The slowest swing of parts that can also move off as a whole: a few shapes at once, leaving out those that don't bend anything."""
         Z = np.random.default_rng(1).standard_normal((len(self.idx), m)); old = None; I = lambda A, V: np.column_stack([self.mul(A, self.spread(v))[self.idx] for v in V.T])
@@ -180,7 +180,9 @@ class Solid:
             if old and abs(now - old) < 1e-4 * now: break
             old = now
         return now
-    def at_(self): nv = self.r.mesh.nv; return np.r_[slice(0, nv), slice(self.n // 2, self.n // 2 + nv)]      # movement at the corners of the triangles
+    def at_(self):
+        if self.r.plate: return self.spots
+        nv = self.r.mesh.nv; return np.r_[slice(0, nv), slice(self.n // 2, self.n // 2 + nv)]      # movement at the corners of the triangles
     def spread(self, d): q = np.zeros(self.n); q[self.idx] = d; return q
     def mul(self, m, v): self.t1.FV().NumPy()[:] = v; self.t2.data = m * self.t1; return self.t2.FV().NumPy().copy()
     def push(self, at):      # what changing temperature adds
