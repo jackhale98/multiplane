@@ -1,0 +1,145 @@
+// Constrained sketch: PlaneGCS solving, region detection, crossing detection. Lengths in mm.
+import { make_gcs_wrapper } from '../vendor/planegcs/index.js';
+import { value } from './expr.js';
+let gcs; export async function init(locateFile) { gcs = await make_gcs_wrapper(locateFile); gcs.debug_mode = 0; }
+const TAU = Math.PI * 2, hyp = Math.hypot;
+export const uid = (o, k) => { let i = 1; while (k + i in o) i++; return k + i; };
+export const P = (s, id) => s.points[id];
+export const radius = (s, c) => c.type === 'circle' ? c.r : hyp(P(s, c.a).x - P(s, c.c).x, P(s, c.a).y - P(s, c.c).y);
+export function arcAngles(s, c) { const o = P(s, c.c), a = Math.atan2(P(s, c.a).y - o.y, P(s, c.a).x - o.x); let b = Math.atan2(P(s, c.b).y - o.y, P(s, c.b).x - o.x); while (b <= a + 1e-9) b += TAU; return [a, b]; }   // always counter-clockwise a -> b
+export function sample(s, c, n = 32) {
+  if (c.type === 'line') { const a = P(s, c.a), b = P(s, c.b); return [[a.x, a.y], [b.x, b.y]]; }
+  const o = P(s, c.c), r = radius(s, c), [a, b] = c.type === 'circle' ? [0, TAU] : arcAngles(s, c), m = Math.max(4, Math.ceil(n * (b - a) / TAU * 2)), q = [];
+  for (let i = 0; i <= m; i++) { const t = a + (b - a) * i / m; q.push([o.x + r * Math.cos(t), o.y + r * Math.sin(t)]); } return q;
+}
+export const curveLen = (s, c) => c.type === 'line' ? hyp(P(s, c.a).x - P(s, c.b).x, P(s, c.a).y - P(s, c.b).y) : radius(s, c) * (c.type === 'circle' ? TAU : (([a, b]) => b - a)(arcAngles(s, c)));
+export function midOf(s, c) { if (c.type === 'line') { const a = P(s, c.a), b = P(s, c.b); return [(a.x + b.x) / 2, (a.y + b.y) / 2]; } const o = P(s, c.c), r = radius(s, c), t = c.type === 'circle' ? Math.PI / 4 : (([a, b]) => (a + b) / 2)(arcAngles(s, c)); return [o.x + r * Math.cos(t), o.y + r * Math.sin(t)]; }
+export const endpoints = c => c.type === 'circle' ? [] : [c.a, c.b];
+export const DIMS = { len: 'Length', dist: 'Distance', dx: 'Horizontal distance', dy: 'Vertical distance', pl: 'Distance to line', rad: 'Radius', dia: 'Diameter', ang: 'Angle' };
+export const GEO = { h: 'Horizontal', v: 'Vertical', par: 'Parallel', perp: 'Perpendicular', tan: 'Tangent', eq: 'Equal', on: 'On curve', mid: 'Midpoint', sym: 'Symmetric', fix: 'Fixed', conc: 'Same centre' };
+export function measure(s, k) {
+  const c = s.curves[k.c], p = P(s, k.p), q = P(s, k.q);
+  switch (k.type) {
+    case 'len': return curveLen(s, c); case 'dist': return hyp(p.x - q.x, p.y - q.y); case 'dx': return Math.abs(q.x - p.x); case 'dy': return Math.abs(q.y - p.y); case 'rad': return radius(s, c); case 'dia': return 2 * radius(s, c);
+    case 'pl': { const a = P(s, c.a), b = P(s, c.b); return Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / curveLen(s, c); }
+    case 'ang': { const d = s.curves[k.d], u = [P(s, c.b).x - P(s, c.a).x, P(s, c.b).y - P(s, c.a).y], w = [P(s, d.b).x - P(s, d.a).x, P(s, d.b).y - P(s, d.a).y]; return Math.abs(Math.atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1])) * 180 / Math.PI; }
+  }
+}
+const tangentAt = (s, c, d) => endpoints(c).find(p => endpoints(d).includes(p));
+function primitives(s, dims, drag) {
+  const o = [], fixed = new Set(['O', ...Object.values(s.cons).filter(k => k.type === 'fix').map(k => k.p)]);
+  for (const [id, p] of Object.entries(s.points)) o.push({ id, type: 'point', x: p.x, y: p.y, fixed: fixed.has(id) });
+  for (const [id, c] of Object.entries(s.curves)) {
+    if (c.type === 'line') o.push({ id, type: 'line', p1_id: c.a, p2_id: c.b });
+    else if (c.type === 'circle') o.push({ id, type: 'circle', c_id: c.c, radius: c.r });
+    else { const [a, b] = arcAngles(s, c); o.push({ id, type: 'arc', c_id: c.c, radius: radius(s, c), start_angle: a, end_angle: b, start_id: c.a, end_id: c.b }, { id: id + '#', type: 'arc_rules', a_id: id }); }
+  }
+  for (const [id, k] of Object.entries(s.cons)) {
+    const c = s.curves[k.c], d = s.curves[k.d], v = dims[id], push = (t, q) => o.push({ id, type: t, ...q });
+    const prop = (p, a) => ({ o_id: p, prop: a });
+    switch (k.type) {
+      case 'h': k.c ? push('horizontal_l', { l_id: k.c }) : push('horizontal_pp', { p1_id: k.p, p2_id: k.q }); break;
+      case 'v': k.c ? push('vertical_l', { l_id: k.c }) : push('vertical_pp', { p1_id: k.p, p2_id: k.q }); break;
+      case 'par': push('parallel', { l1_id: k.c, l2_id: k.d }); break;
+      case 'perp': push('perpendicular_ll', { l1_id: k.c, l2_id: k.d }); break;
+      case 'conc': push('p2p_coincident', { p1_id: c.c, p2_id: d.c }); break;
+      case 'tan': {      // at a shared endpoint, use the well-conditioned form: radius perpendicular to line / centres in line
+        const t = c.type !== 'circle' && d.type !== 'circle' && tangentAt(s, c, d), [l, r, li, ri] = c.type === 'line' ? [c, d, k.c, k.d] : [d, c, k.d, k.c];
+        if (t && l.type === 'line') push('perpendicular_pppp', { l1p1_id: r.c, l1p2_id: t, l2p1_id: l.a, l2p2_id: l.b });
+        else if (t) push('point_on_line_ppp', { p_id: t, lp1_id: c.c, lp2_id: d.c });
+        else if (l.type === 'line') push(r.type === 'circle' ? 'tangent_lc' : 'tangent_la', r.type === 'circle' ? { l_id: li, c_id: ri } : { l_id: li, a_id: ri });
+        else { const a = c.type === 'arc', b = d.type === 'arc'; a && b ? push('tangent_aa', { a1_id: k.c, a2_id: k.d }) : !a && !b ? push('tangent_cc', { c1_id: k.c, c2_id: k.d }) : push('tangent_ca', { c_id: a ? k.d : k.c, a_id: a ? k.c : k.d }); }
+        break; }
+      case 'eq': if (c.type === 'line') push('equal_length', { l1_id: k.c, l2_id: k.d }); else { const a = c.type === 'arc', b = d.type === 'arc'; a && b ? push('equal_radius_aa', { a1_id: k.c, a2_id: k.d }) : !a && !b ? push('equal_radius_cc', { c1_id: k.c, c2_id: k.d }) : push('equal_radius_ca', { c1_id: a ? k.d : k.c, a2_id: a ? k.c : k.d }); } break;
+      case 'on': c.type === 'line' ? push('point_on_line_pl', { p_id: k.p, l_id: k.c }) : c.type === 'circle' ? push('point_on_circle', { p_id: k.p, c_id: k.c }) : push('point_on_arc', { p_id: k.p, a_id: k.c }); break;
+      case 'mid': push('point_on_line_pl', { p_id: k.p, l_id: k.c }); o.push({ id: id + '#', type: 'point_on_perp_bisector_pl', p_id: k.p, l_id: k.c }); break;
+      case 'sym': push('p2p_symmetric_ppl', { p1_id: k.p, p2_id: k.q, l_id: k.c }); break;
+      case 'len': push('p2p_distance', { p1_id: c.a, p2_id: c.b, distance: v }); break;
+      case 'dist': push('p2p_distance', { p1_id: k.p, p2_id: k.q, distance: v }); break;
+      case 'dx': case 'dy': { const a = k.type[1], m = P(s, k.q)[a] - P(s, k.p)[a], sg = k.sign ?? (m < 0 ? -1 : 1); push('difference', { param1: prop(k.p, a), param2: prop(k.q, a), difference: sg * v }); break; }
+      case 'pl': push('p2l_distance', { p_id: k.p, l_id: k.c, distance: v }); break;
+      case 'rad': c.type === 'circle' ? push('circle_radius', { c_id: k.c, radius: v }) : push('arc_radius', { a_id: k.c, radius: v }); break;
+      case 'dia': c.type === 'circle' ? push('circle_diameter', { c_id: k.c, diameter: v }) : push('arc_diameter', { a_id: k.c, diameter: v }); break;
+      case 'ang': { const u = [P(s, c.b).x - P(s, c.a).x, P(s, c.b).y - P(s, c.a).y], w = [P(s, d.b).x - P(s, d.a).x, P(s, d.b).y - P(s, d.a).y], sg = Math.sign(u[0] * w[1] - u[1] * w[0]) || 1; push('l2l_angle_ll', { l1_id: k.c, l2_id: k.d, angle: sg * v * Math.PI / 180 }); break; }
+    }
+  }
+  if (drag) for (const [a, v] of [['x', drag.x], ['y', drag.y]]) o.push({ id: '~' + a, type: 'coordinate_' + a, p_id: drag.p, [a]: v, temporary: true });
+  return o;
+}
+function attempt(s, dims, drag) {
+  gcs.clear_data(); gcs.push_primitives_and_params(primitives(s, dims, drag)); const st = gcs.solve(), ok = st === 0 || st === 1;     // success or converged
+  const base = i => i.replace(/#$/, ''), conflict = [...new Set(gcs.get_gcs_conflicting_constraints().map(base))], redundant = [...new Set(gcs.get_gcs_redundant_constraints().map(base))], dof = gcs.gcs.dof(); if (!ok || conflict.length) return { ok: false, conflict, redundant, dof };
+  gcs.apply_solution(); const out = structuredClone(s);
+  for (const q of gcs.sketch_index.get_primitives()) { if (q.type === 'point') { if (!Number.isFinite(q.x + q.y)) return { ok: false, conflict, redundant, dof }; Object.assign(out.points[q.id], { x: q.x, y: q.y }); } else if (q.type === 'circle') { if (!(q.radius > 0)) return { ok: false, conflict, redundant, dof }; out.curves[q.id].r = q.radius; } }
+  return { ok: true, sketch: out, conflict, redundant, dof };
+}
+// Solve all constraints. Large dimension changes are walked in steps so shapes don't flip.
+export function solve(s, env, { drag } = {}) {
+  const want = {}, err = {}; let big = 0;
+  for (const [id, k] of Object.entries(s.cons)) if (k.type in DIMS) try { const v = value(k.expr, env); if (k.type !== 'ang' && !(v > 0) && !(v === 0 && ['dx', 'dy', 'pl'].includes(k.type))) throw new Error('Must be greater than zero.'); want[id] = v; const m = measure(s, k); big = Math.max(big, Math.abs(v - m) / Math.max(Math.abs(m), 1e-6)); } catch (e) { err[id] = e.message; want[id] = measure(s, k); }
+  if (drag) { const r = attempt(s, want, drag); return { ...r, err }; }
+  const s0 = structuredClone(s); for (const k of Object.values(s0.cons)) if (k.type === 'dx' || k.type === 'dy') k.sign ??= P(s0, k.q)[k.type[1]] < P(s0, k.p)[k.type[1]] ? -1 : 1;
+  const n0 = big > .15 ? Math.min(24, Math.ceil(big / .15)) : 1;
+  for (const n of n0 > 1 ? [n0, 1] : [1]) {
+    let cur = s0, r; for (let i = 1; i <= n; i++) { const d = {}; for (const id in want) { const m = measure(s0, s0.cons[id]); d[id] = m + (want[id] - m) * i / n; } r = attempt(cur, d); if (!r.ok) break; cur = r.sketch; }
+    if (r.ok) { for (const [id, k] of Object.entries(cur.cons)) delete k.sign; return { ...r, err }; } if (n === 1) return { ...r, err };
+  }
+}
+// ---- regions -------------------------------------------------------------
+const area = q => { let a = 0; for (let i = 0, j = q.length - 1; i < q.length; j = i++) a += q[j][0] * q[i][1] - q[i][0] * q[j][1]; return a / 2; };
+export const inside = (q, x, y) => { let c = false; for (let i = 0, j = q.length - 1; i < q.length; j = i++) if (q[i][1] > y !== q[j][1] > y && x < (q[j][0] - q[i][0]) * (y - q[i][1]) / (q[j][1] - q[i][1]) + q[i][0]) c = !c; return c; };
+export function faces(s) {
+  const he = [], out = {}, loops = [];                       // half edges: every curve once in each direction
+  for (const [id, c] of Object.entries(s.curves)) {
+    if (c.construction) continue; const q = sample(s, c);
+    if (c.type === 'circle') { loops.push({ q, edges: [[id, 1]], area: area(q) }); loops.push({ q: [...q].reverse(), edges: [[id, -1]], area: -area(q) }); continue; }
+    for (const d of [1, -1]) {
+      const pts = d > 0 ? q : [...q].reverse(), from = d > 0 ? c.a : c.b, to = d > 0 ? c.b : c.a, a = P(s, from); let dir, cv = 0;
+      if (c.type === 'line') dir = Math.atan2(pts[1][1] - a.y, pts[1][0] - a.x); else { const o = P(s, c.c); dir = Math.atan2(a.y - o.y, a.x - o.x) + d * Math.PI / 2; dir = Math.atan2(Math.sin(dir), Math.cos(dir)); cv = d / radius(s, c); }
+      const e = { id, d, pts, from, to, dir, cv }; he.push(e); (out[from] ??= []).push(e);
+    }
+  }
+  for (let go = true; go;) { go = false; for (const n in out) if (out[n].length === 1) { const e = out[n][0], t = out[e.to]; out[n] = []; out[e.to] = t.filter(q => q.id !== e.id); he.forEach(q => { if (q.id === e.id) q.dead = true; }); go = true; } }     // ignore dangling ends
+  for (const n in out) out[n].sort((a, b) => Math.abs(a.dir - b.dir) > 1e-7 ? a.dir - b.dir : a.cv - b.cv);
+  for (const e of he) { if (e.used || e.dead) continue; const q = [], ed = []; let c = e; while (!c.used) { c.used = true; q.push(...c.pts.slice(0, -1)); ed.push([c.id, c.d]); const l = out[c.to], i = l.findIndex(o => o.id === c.id && o.d === -c.d); c = l[(i - 1 + l.length) % l.length]; } loops.push({ q, edges: ed, area: area(q) }); }
+  const f = loops.filter(l => l.area > 1e-9).map(l => ({ outer: l, holes: [] })).sort((a, b) => a.outer.area - b.outer.area);
+  for (const l of loops.filter(l => l.area < -1e-9)) { const own = new Set(l.edges.map(e => e[0])), [x, y] = l.q[0]; const h = f.find(g => g.outer.area > -l.area + 1e-9 && !g.outer.edges.some(e => own.has(e[0])) && inside(g.outer.q, x, y)); if (h) { h.holes.push(l); l.parent = h; } else l.parent = null; }
+  const side = {}; f.forEach((g, i) => { for (const l of [g.outer, ...g.holes]) for (const [id, d] of l.edges) (side[id] ??= [-1, -1])[d > 0 ? 0 : 1] = i; });
+  f.forEach(g => { g.curves = [...new Set([g.outer, ...g.holes].flatMap(l => l.edges.map(e => e[0])))]; g.area = g.outer.area + g.holes.reduce((a, l) => a + l.area, 0); g.nested = f.some(o => o !== g && o.holes.some(h => { const a = new Set(h.edges.map(e => e[0])); return g.outer.edges.some(e => a.has(e[0])); })); g.label = labelPoint(g); });
+  return { faces: f, side };
+}
+function labelPoint(g) {      // a point well inside the region, for its name and for hit tests
+  const xs = g.outer.q.map(p => p[0]), ys = g.outer.q.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), all = [g.outer.q, ...g.holes.map(h => h.q)]; let best = [-1, 0, 0];
+  const d = (x, y) => { let m = 1e99; for (const q of all) for (let i = 0, j = q.length - 1; i < q.length; j = i++) { const [ax, ay] = q[j], [bx, by] = q[i], l = (bx - ax) ** 2 + (by - ay) ** 2 || 1, t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l)); m = Math.min(m, hyp(x - ax - t * (bx - ax), y - ay - t * (by - ay))); } return m; };
+  for (let i = 1; i < 24; i++) for (let j = 1; j < 24; j++) { const x = x0 + (x1 - x0) * i / 24, y = y0 + (y1 - y0) * j / 24; if (contains(g, x, y)) { const m = d(x, y); if (m > best[0]) best = [m, x, y]; } } return best.slice(1);
+}
+export const contains = (g, x, y) => inside(g.outer.q, x, y) && !g.holes.some(h => inside(h.q, x, y));
+// ---- crossings -----------------------------------------------------------
+export function crossings(s) {
+  const c = Object.entries(s.curves).filter(e => !e[1].construction).map(([id, c]) => ({ id, c, q: sample(s, c, 64) })), o = [];
+  for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++) {
+    const A = c[i], B = c[j], sh = endpoints(A.c).filter(p => endpoints(B.c).includes(p)).map(p => P(s, p)), tol = 1e-3 * Math.min(curveLen(s, A.c), curveLen(s, B.c));
+    for (let a = 1; a < A.q.length; a++) for (let b = 1; b < B.q.length; b++) { const [p, q] = [A.q[a - 1], A.q[a]], [u, w] = [B.q[b - 1], B.q[b]], r = [q[0] - p[0], q[1] - p[1]], t = [w[0] - u[0], w[1] - u[1]], den = r[0] * t[1] - r[1] * t[0]; if (Math.abs(den) < 1e-12) continue; const l = ((u[0] - p[0]) * t[1] - (u[1] - p[1]) * t[0]) / den, m = ((u[0] - p[0]) * r[1] - (u[1] - p[1]) * r[0]) / den; if (l < -1e-9 || l > 1 + 1e-9 || m < -1e-9 || m > 1 + 1e-9) continue; const x = p[0] + l * r[0], y = p[1] + l * r[1]; if (sh.some(k => hyp(k.x - x, k.y - y) < Math.max(tol, 1e-6) * 20) || o.some(k => hyp(k.x - x, k.y - y) < tol)) continue; o.push({ a: A.id, b: B.id, x, y }); }
+  } return o;
+}
+export function split(s, id, x, y, pid) {     // put a point on a curve and divide it there
+  const c = s.curves[id]; pid ??= uid(s.points, 'p'); s.points[pid] ??= { x, y };
+  if (c.type === 'circle') return pid; const n = uid(s.curves, 'c'); s.curves[n] = { ...c, a: pid, name: undefined, from: id }; c.b = pid;
+  for (const [k, q] of Object.entries(s.cons)) if (['len', 'eq'].includes(q.type) && (q.c === id || q.d === id) && c.type === 'line') delete s.cons[k];
+  s.cons[uid(s.cons, 'k')] = c.type === 'line' ? { type: 'par', c: id, d: n } : { type: 'eq', c: id, d: n }; return pid;
+}
+export function circleToArcs(s, id, p, q) { const c = s.curves[id], n = uid(s.curves, 'c'); s.curves[id] = { type: 'arc', c: c.c, a: p, b: q, name: c.name }; s.curves[n] = { type: 'arc', c: c.c, a: q, b: p, from: id }; for (const k of Object.values(s.cons)) if (k.c === id && k.type === 'on') k.type = 'on'; return n; }
+export function removeCurve(s, id) { const c = s.curves[id]; if (!c) return; delete s.curves[id]; for (const [k, q] of Object.entries(s.cons)) if (q.c === id || q.d === id) delete s.cons[k]; prune(s); }
+export function prune(s) { const used = new Set(['O']); for (const c of Object.values(s.curves)) for (const p of [c.a, c.b, c.c]) if (p) used.add(p); for (const p in s.points) if (!used.has(p)) delete s.points[p]; for (const [k, q] of Object.entries(s.cons)) if ((q.p && !s.points[q.p]) || (q.q && !s.points[q.q]) || (q.c && !s.curves[q.c]) || (q.d && !s.curves[q.d])) delete s.cons[k]; }
+export function mergePoints(s, keep, gone) { if (keep === gone) return; if (gone === 'O') [keep, gone] = [gone, keep]; for (const c of Object.values(s.curves)) for (const k of ['a', 'b', 'c']) if (c[k] === gone) c[k] = keep; for (const [id, q] of Object.entries(s.cons)) { for (const k of ['p', 'q']) if (q[k] === gone) q[k] = keep; if (q.p && q.p === q.q) delete s.cons[id]; } delete s.points[gone]; for (const [id, c] of Object.entries(s.curves)) if (c.type === 'line' && c.a === c.b) removeCurve(s, id); }
+export function fillet(s, pid, r, expr) {     // replace a corner between two lines by a tangent arc with its own radius dimension
+  const at = Object.entries(s.curves).filter(([, c]) => !c.construction && endpoints(c).includes(pid)); if (at.length !== 2 || at.some(([, c]) => c.type !== 'line')) return null;
+  const o = P(s, pid), dir = at.map(([, c]) => { const q = P(s, c.a === pid ? c.b : c.a), l = hyp(q.x - o.x, q.y - o.y); return [(q.x - o.x) / l, (q.y - o.y) / l, l]; }), cos = dir[0][0] * dir[1][0] + dir[0][1] * dir[1][1], half = Math.acos(Math.max(-1, Math.min(1, cos))) / 2; if (half < .05 || half > Math.PI / 2 - .02) return null;
+  const t = Math.min(r / Math.tan(half), .45 * Math.min(dir[0][2], dir[1][2])); r = t * Math.tan(half); const b = [dir[0][0] + dir[1][0], dir[0][1] + dir[1][1]], bl = hyp(...b), D = r / Math.sin(half);
+  const np = (x, y) => { const id = uid(s.points, 'p'); s.points[id] = { x, y }; return id; }, ct = np(o.x + b[0] / bl * D, o.y + b[1] / bl * D), e = dir.map(d => np(o.x + d[0] * t, o.y + d[1] * t));
+  at.forEach(([id, c], i) => { for (const k of ['a', 'b']) if (c[k] === pid) c[k] = e[i]; }); const cr = dir[0][0] * dir[1][1] - dir[0][1] * dir[1][0], id = uid(s.curves, 'c'); s.curves[id] = { type: 'arc', c: ct, a: cr > 0 ? e[1] : e[0], b: cr > 0 ? e[0] : e[1] };
+  // dimensions that referred to the corner now refer to the virtual corner via the lines, which only survives for h/v; drop the rest
+  for (const [k, q] of Object.entries(s.cons)) if (q.p === pid || q.q === pid) { q.p === pid && (q.p = null); q.q === pid && (q.q = null); delete s.cons[k]; }
+  for (const [k, q] of Object.entries(s.cons)) if (q.type === 'len' && at.some(([i]) => i === q.c)) delete s.cons[k];
+  for (const [i] of at) s.cons[uid(s.cons, 'k')] = { type: 'tan', c: i, d: id }; s.cons[uid(s.cons, 'k')] = { type: 'rad', c: id, expr: expr ?? String(+r.toPrecision(3)) }; prune(s); return id;
+}

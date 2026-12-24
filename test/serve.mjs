@@ -1,0 +1,4 @@
+import http from 'http'; import fs from 'fs'; import path from 'path';
+const root = path.resolve(import.meta.dirname, '..'), T = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', wasm: 'application/wasm', json: 'application/json', webmanifest: 'application/manifest+json', svg: 'image/svg+xml', woff2: 'font/woff2', png: 'image/png' };
+export const serve = (port = 0) => new Promise(r => { const s = http.createServer((q, a) => { let p = path.join(root, decodeURIComponent(q.url.split('?')[0])); if (!p.startsWith(root)) return a.writeHead(403).end(); if (p.endsWith('/')) p += 'index.html'; fs.readFile(p, (e, d) => e ? a.writeHead(404).end() : a.writeHead(200, { 'content-type': T[p.split('.').pop()] || 'application/octet-stream' }).end(d)); }).listen(port, '127.0.0.1', () => r(s)); });
+if (process.argv[1] === import.meta.filename) { const s = await serve(+process.argv[2] || 8080); console.log('http://127.0.0.1:' + s.address().port); }

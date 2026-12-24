@@ -1,0 +1,54 @@
+// What the app knows about: quantities, materials, conditions. Every number a user types is in the unit shown;
+// `f` converts it to SI for the solver.
+export const PHYS = { structure: 'Structure', heat: 'Heat', flow: 'Flow', electric: 'Electric' };
+export const PROPS = {
+  E: ['Stiffness (Young\'s modulus)', 'GPa', 1e9, 'solid', 'structure'], nu: ['Poisson\'s ratio', '', 1, 'solid', 'structure'], alpha: ['Thermal expansion', 'µm/m·K', 1e-6, 'solid', 'structure'], yield: ['Yield strength', 'MPa', 1e6, 'solid', 'structure'],
+  k: ['Thermal conductivity', 'W/m·K', 1, 'both', 'heat'], rho: ['Density', 'kg/m³', 1, 'both', 'flow'], cp: ['Heat capacity', 'J/kg·K', 1, 'both', 'heat'], mu: ['Viscosity', 'mPa·s', 1e-3, 'fluid', 'flow'], beta: ['Volume expansion', 'per 1000 K', 1e-3, 'fluid', 'flow'], sigma: ['Electrical conductivity', 'MS/m', 1e6, 'both', 'electric'],
+};
+const S = (name, color, p) => ({ name, kind: 'solid', color, ...p }), F = (name, color, p) => ({ name, kind: 'fluid', color, ...p });
+export const LIBRARY = {      // typical handbook values near room temperature
+  steel: S('Structural steel', '#8d99ae', { E: '205', nu: '0.29', alpha: '12', yield: '250', k: '50', rho: '7850', cp: '460', sigma: '6' }),
+  stainless: S('Stainless 304', '#a7b1bd', { E: '193', nu: '0.29', alpha: '17.3', yield: '215', k: '16.2', rho: '8000', cp: '500', sigma: '1.4' }),
+  aluminium: S('Aluminium 6061-T6', '#b9c4cf', { E: '69', nu: '0.33', alpha: '23.6', yield: '276', k: '167', rho: '2700', cp: '896', sigma: '25' }),
+  copper: S('Copper, half-hard', '#d08c60', { E: '117', nu: '0.34', alpha: '16.5', yield: '250', k: '400', rho: '8960', cp: '385', sigma: '58/(1+0.0039*(T-20))' }),
+  nickel: S('Nickel', '#c9b98a', { E: '200', nu: '0.31', alpha: '13.4', yield: '300', k: '90', rho: '8900', cp: '445', sigma: '14/(1+0.006*(T-20))' }),
+  nylon: S('Nylon PA66', '#d9c9a3', { E: '2.8', nu: '0.4', alpha: '80', yield: '60', k: '0.25', rho: '1140', cp: '1670' }),
+  silicon: S('Silicon', '#7d7f9c', { E: '160', nu: '0.22', alpha: '2.6', k: '148', rho: '2330', cp: '700' }),
+  air: F('Air', '#cfe6f2', { rho: '1.2', mu: '0.0181', k: '0.026', cp: '1005', beta: '3.4' }),
+  water: F('Water', '#9fcbe8', { rho: '998', mu: '1.0', k: '0.6', cp: '4182', beta: '0.21' }),
+  oil: F('Mineral oil', '#e2cf8a', { rho: '870', mu: '80', k: '0.14', cp: '1900', beta: '0.7' }),
+};
+// kind -> [physics, label, help, fields[key, label, unit, factor, default, free symbols], sides it can sit on]
+const XY = ['x', 'y'];
+export const CONDITIONS = {
+  fixed: ['structure', 'Fixed', 'Holds the edge still in every direction.', []],
+  roller: ['structure', 'Roller / symmetry', 'Edge can slide along itself but not through its own line. Also use it on a cut through a symmetric part.', []],
+  displacement: ['structure', 'Set movement', 'Moves the edge by a known amount. Leave one blank to let that direction move freely.', [['ux', 'Sideways', 'mm', 1, '0', XY, true], ['uy', 'Up', 'mm', 1, '', XY, true]]],
+  pressure: ['structure', 'Pressure', 'Pushes on the edge at right angles.', [['p', 'Pressure', 'MPa', 1e6, '1', XY]]],
+  force: ['structure', 'Force', 'A total force, spread evenly along the edge.', [['Fx', 'Sideways', 'N', 1, '0', []], ['Fy', 'Up', 'N', 1, '-1000', []]]],
+  traction: ['structure', 'Load per area', 'A load in a set direction, which may vary along the edge.', [['tx', 'Sideways', 'MPa', 1e6, '0', XY], ['ty', 'Up', 'MPa', 1e6, '-1', XY]]],
+  spring: ['structure', 'Elastic bed', 'Rests on something springy, such as a gasket or soil.', [['k', 'Stiffness', 'MPa/mm', 1e9, '10', []]]],
+  temperature: ['heat', 'Temperature', 'Keeps the edge at this temperature.', [['T', 'Temperature', '°C', 1, '20', XY]]],
+  convection: ['heat', 'Convection', 'Loses heat to surrounding air or liquid that is not modelled. Still air is about 5 to 10, a fan 25 to 100, water 500 or more.', [['h', 'Coefficient', 'W/m²·K', 1, '10', XY], ['Tinf', 'Surroundings', '°C', 1, '20', XY]]],
+  heatflux: ['heat', 'Heat per area', 'Heat entering through the edge.', [['q', 'Heat flux', 'W/m²', 1, '1000', XY]]],
+  heatpower: ['heat', 'Heat', 'A total amount of heat entering through the edge.', [['P', 'Power', 'W', 1, '10', []]]],
+  radiation: ['heat', 'Radiation', 'Radiates to surroundings.', [['eps', 'Emissivity', '', 1, '0.9', []], ['Tamb', 'Surroundings', '°C', 1, '20', []]]],
+  inlet: ['flow', 'Inlet', 'Fluid enters here at this average speed.', [['U', 'Average speed', 'm/s', 1, '0.1', []], ['T', 'Temperature', '°C', 1, '20', []]]],
+  outlet: ['flow', 'Outlet', 'Fluid can leave here.', [['p', 'Pressure', 'Pa', 1, '0', []]]],
+  slip: ['flow', 'Symmetry / no friction', 'Fluid slides along this edge freely. Use it for a symmetry line.', []],
+  movingwall: ['flow', 'Moving wall', 'The wall slides along itself.', [['U', 'Speed', 'm/s', 1, '0.1', []]]],
+  voltage: ['electric', 'Voltage', 'Keeps the edge at this voltage.', [['V', 'Voltage', 'V', 1, '0', []]]],
+  current: ['electric', 'Current', 'A total current entering through the edge.', [['I', 'Current', 'A', 1, '100', []]]],
+};
+// field -> [label, unit shown, SI -> shown, physics, needs]
+export const FIELDS = {
+  svm: ['Von Mises stress', 'MPa', 1e-6, 'structure'], s1: ['Largest tension', 'MPa', 1e-6, 'structure'], s3: ['Largest compression', 'MPa', 1e-6, 'structure'], umag: ['Movement', 'mm', 1e3, 'structure'], ux: ['Movement sideways', 'mm', 1e3, 'structure'], uy: ['Movement up', 'mm', 1e3, 'structure'], sxx: ['Stress in x', 'MPa', 1e-6, 'structure'], syy: ['Stress in y', 'MPa', 1e-6, 'structure'], sxy: ['Shear stress', 'MPa', 1e-6, 'structure'], szz: ['Stress out of plane', 'MPa', 1e-6, 'structure'], sf: ['Safety factor on yield', '', 1, 'structure'],
+  T: ['Temperature', '°C', 1, 'heat'], q: ['Heat flux', 'kW/m²', 1e-3, 'heat'], speed: ['Flow speed', 'm/s', 1, 'flow'], vx: ['Speed in x', 'm/s', 1, 'flow'], vy: ['Speed in y', 'm/s', 1, 'flow'], p: ['Fluid pressure', 'Pa', 1, 'flow'], J: ['Current density', 'A/mm²', 1e-6, 'electric'], V: ['Voltage', 'V', 1, 'electric'],
+};
+export const TOTALS = {
+  Rx: ['Support force sideways', 'N', 1, 'structure'], Ry: ['Support force up', 'N', 1, 'structure'], heat: ['Heat in through edge', 'W', 1, 'heat'], Fx: ['Fluid force sideways (drag)', 'N', 1, 'flow'], Fy: ['Fluid force up (lift)', 'N', 1, 'flow'], flowrate: ['Flow rate out', 'cm³/s', 1e6, 'flow'], current: ['Current in through edge', 'A', 1, 'electric'],
+};
+export const AGG = { max: 'Highest', min: 'Lowest', avg: 'Average', total: 'Total' };
+export const MODES = { stress: ['Thin plate', 'Flat part, free to get thinner or thicker (plane stress).'], strain: ['Long section', 'A slice of something long, such as a pipe or dam (plane strain).'], axi: ['Round part', 'Spun around the vertical axis x = 0 (axisymmetric).'] };
+export const fmt = (v, d = 4) => { if (v === null || v === undefined || Number.isNaN(v)) return '–'; if (!Number.isFinite(v)) return v > 0 ? '∞' : '−∞'; const a = Math.abs(v); if (a !== 0 && (a >= 1e6 || a < 1e-4)) { const [m, e] = v.toExponential(Math.max(0, d - 2)).split('e'); return `${m.replace('-', '−')}×10${[...String(+e)].map(c => '⁰¹²³⁴⁵⁶⁷⁸⁹'[c] || '⁻').join('')}`; } const s = a === 0 ? '0' : a >= 1e4 ? (+v.toPrecision(d)).toLocaleString('en') : String(+v.toPrecision(d)); return s.replace('-', '−'); };
+export const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').replace(/^(\d)/, '_$1') || 'm';
