@@ -14,13 +14,14 @@ const S = (name, color, p) => ({ name, kind: 'solid', color, ...p }), F = (name,
 export const LIBRARY = {      // typical handbook values near room temperature
   steel: S('Structural steel', '#8d99ae', { E: '205', nu: '0.29', alpha: '12', yield: '250', k: '50', rho: '7850', cp: '460', sigma: '6', bh: MILD }),
   stainless: S('Stainless 304', '#a7b1bd', { E: '193', nu: '0.29', alpha: '17.3', yield: '215', k: '16.2', rho: '8000', cp: '500', sigma: '1.4' }),
+  castiron: S('Grey cast iron GJL-250', '#7a7f86', { E: '110', nu: '0.26', alpha: '11', yield: '165', k: '48', rho: '7200', cp: '460', sigma: '1.4' }),
   aluminium: S('Aluminium 6061-T6', '#b9c4cf', { E: '69', nu: '0.33', alpha: '23.6', yield: '276', k: '167', rho: '2700', cp: '896', sigma: '25' }),
   copper: S('Copper, half-hard', '#d08c60', { E: '117', nu: '0.34', alpha: '16.5', yield: '250', k: '400', rho: '8960', cp: '385', sigma: '58/(1+0.0039*(T-20))' }),
   nickel: S('Nickel', '#c9b98a', { E: '200', nu: '0.31', alpha: '13.4', yield: '300', k: '90', rho: '8900', cp: '445', sigma: '14/(1+0.006*(T-20))' }),
   nylon: S('Nylon PA66', '#d9c9a3', { E: '2.8', nu: '0.4', alpha: '80', yield: '60', k: '0.25', rho: '1140', cp: '1670' }),
   silicon: S('Silicon', '#7d7f9c', { E: '160', nu: '0.22', alpha: '2.6', k: '148', rho: '2330', cp: '700' }),
-  lamination: S('Electrical steel M330-50A', '#7f93a8', { E: '200', nu: '0.29', alpha: '12', yield: '350', k: '24.3', rho: '7610', cp: '460', sigma: '1.81', bh: LAMINATION }),
-  winding: S('Copper winding', '#c97b4a', { E: '15', nu: '0.35', alpha: '18', k: '1', rho: '6000', cp: '400', sigma: '58/(1+0.0039*(T-20))' }),
+  lamination: S('Electrical steel M330-50A', '#7f93a8', { E: '200', nu: '0.29', alpha: '12', yield: '350', k: '24.3', rho: '7610', cp: '460', sigma: '1.81', layered: true, bh: LAMINATION }),
+  winding: S('Copper winding', '#c97b4a', { E: '15', nu: '0.35', alpha: '18', k: '1', rho: '6000', cp: '400', sigma: '58/(1+0.0039*(T-20))', layered: true }),
   n35: S('Neodymium N35', '#9d8fb0', magnet(1.21, 955, .0012, .00618)),
   n42: S('Neodymium N42', '#a58bb8', magnet(1.315, 955, .0012, .00618)),
   n52: S('Neodymium N52', '#ad86c0', magnet(1.45, 875, .0012, .00618)),
@@ -52,7 +53,7 @@ export const CONDITIONS = {
   through: ['flow', 'Flow through the page', 'Fluid runs along this channel, towards you or away from you, such as coolant in a drilled plate. It has settled: the drawing shows one slice well inside the channel.', [['U', 'Average speed', 'm/s', 1, '1', []], ['Q', 'Flow rate', 'L/min', 1 / 6e4, '5', []], ['G', 'Pressure drop', 'kPa/m', 1e3, '1', []], ['T', 'Enters at', '°C', 1, '20', []], ['at', 'Distance from entry', 'mm', 1e-3, '0', []]]],
   voltage: ['electric', 'Voltage', 'Keeps the edge at this voltage.', [['V', 'Voltage', 'V', 1, '0', []]]],
   current: ['electric', 'Current', 'A total current entering through the edge.', [['I', 'Current', 'A', 1, '100', []]]],
-  coil: ['magnetic', 'Coil', 'Wire wound many times over, cut across. Each region is one side of the coil, with every turn passing through it.', [['N', 'Turns', '', 1, '100', []], ['I', 'Current in the wire', 'A', 1, '1', []], ['fill', 'Copper in the area', '%', .01, '60', []]]],
+  coil: ['magnetic', 'Coil', 'Wire wound many times over, cut across. Each region is one side of the coil, with every turn passing through it.', [['N', 'Turns', '', 1, '100', []], ['I', 'Current in the wire', 'A', 1, '1', []], ['U', 'Voltage across it', 'V', 1, '12', []], ['Rx', 'Resistance outside the coil', 'Ω', 1, '0', []], ['fill', 'Copper in the area', '%', .01, '60', []]]],
   magnet: ['magnetic', 'Magnet', 'A permanent magnet. The arrow runs from its south pole to its north pole.', [['angle', 'Angle', '°', 1, '45', []], ['x', 'Centre, x', 'mm', 1, '0', []], ['y', 'Centre, y', 'mm', 1, '0', []]]],
   mirror: ['magnetic', 'Mirror line', 'The rest of a symmetric part lies on the other side of this edge, and need not be drawn.', []],
 };
@@ -61,12 +62,13 @@ export const POLES = { 90: 'up', 0: 'to the right', '-90': 'down', 180: 'to the 
 export const MIRROR = { along: 'runs along it', across: 'crosses it squarely' };
 // These also work on a single point. A shared force is split equally between its points.
 export const DRIVE = { speed: ['U', 'Speed'], rate: ['Q', 'Flow rate'], drop: ['G', 'Pressure drop'] };      // what sets the flow along a channel
-export const fieldsOf = (b, ph) => CONDITIONS[b.kind][3].filter(([k]) => b.kind === 'inlet' && k === 'T' ? ph.heat : b.kind === 'magnet' ? k === 'angle' ? b.pole === 'angle' : ['out', 'in'].includes(b.pole) && ph.mode !== 'axi' : b.kind !== 'through' ? true : k === 'T' || k === 'at' ? ph.heat : k === DRIVE[b.drive || 'speed'][0]);      // the ones that count now
+// `timed`: the project follows changes over time, where a coil can also be fed with a voltage or be one solid bar
+export const fieldsOf = (b, ph, timed) => CONDITIONS[b.kind][3].filter(([k]) => b.kind === 'coil' ? { N: !(timed && b.solid), fill: !(timed && b.solid), I: !(timed && b.feed === 'voltage'), U: timed && b.feed === 'voltage', Rx: timed && b.feed === 'voltage' }[k] : b.kind === 'inlet' && k === 'T' ? ph.heat : b.kind === 'magnet' ? k === 'angle' ? b.pole === 'angle' : ['out', 'in'].includes(b.pole) && ph.mode !== 'axi' : b.kind !== 'through' ? true : k === 'T' || k === 'at' ? ph.heat : k === DRIVE[b.drive || 'speed'][0]);      // the ones that count now
 export const AT_POINT = { fixed: 'Holds the point still. The part can still turn about it.', displacement: 'Moves the point by a known amount. Leave one blank to let that direction move freely.', force: 'A total force. If it has several points, they share it equally.' };
 // field -> [label, unit shown, SI -> shown, physics, needs]
 export const FIELDS = {
   svm: ['Von Mises stress', 'MPa', 1e-6, 'structure'], s1: ['Largest tension', 'MPa', 1e-6, 'structure'], s3: ['Largest compression', 'MPa', 1e-6, 'structure'], umag: ['Movement', 'mm', 1e3, 'structure'], ux: ['Movement sideways', 'mm', 1e3, 'structure'], uy: ['Movement up', 'mm', 1e3, 'structure'], sxx: ['Stress in x', 'MPa', 1e-6, 'structure'], syy: ['Stress in y', 'MPa', 1e-6, 'structure'], sxy: ['Shear stress', 'MPa', 1e-6, 'structure'], szz: ['Stress out of plane', 'MPa', 1e-6, 'structure'], sf: ['Safety factor on yield', '', 1, 'structure'],
-  B: ['Magnetic field', 'T', 1, 'magnetic'], Bx: ['Field sideways', 'T', 1, 'magnetic'], By: ['Field up', 'T', 1, 'magnetic'], H: ['Field strength H', 'kA/m', 1e-3, 'magnetic'], mur: ['Permeability in use', '× air', 1, 'magnetic'], Jc: ['Current density in the wire', 'A/mm²', 1e-6, 'magnetic'], demag: ['Magnet strength used up', '%', 100, 'magnetic'],
+  B: ['Magnetic field', 'T', 1, 'magnetic'], Bx: ['Field sideways', 'T', 1, 'magnetic'], By: ['Field up', 'T', 1, 'magnetic'], H: ['Field strength H', 'kA/m', 1e-3, 'magnetic'], mur: ['Permeability in use', '× air', 1, 'magnetic'], Jc: ['Current density in the metal', 'A/mm²', 1e-6, 'magnetic'], demag: ['Magnet strength used up', '%', 100, 'magnetic'],
   T: ['Temperature', '°C', 1, 'heat'], q: ['Heat flux', 'kW/m²', 1e-3, 'heat'], speed: ['Flow speed', 'm/s', 1, 'flow'], vz: ['Speed through the page', 'm/s', 1, 'flow'], vx: ['Speed in x', 'm/s', 1, 'flow'], vy: ['Speed in y', 'm/s', 1, 'flow'], p: ['Fluid pressure', 'Pa', 1, 'flow'], J: ['Current density', 'A/mm²', 1e-6, 'electric'], V: ['Voltage', 'V', 1, 'electric'],
 };
 export const TOTALS = {
@@ -76,10 +78,10 @@ export const CHANNEL = {      // of a whole channel with flow through the page
   tflow: ['Flow rate', 'L/min', 6e4, 'flow'], tdrop: ['Pressure drop', 'kPa/m', 1e-3, 'flow'], tre: ['Reynolds number', '', 1, 'flow'], theat: ['Heat taken', 'W', 1, 'heat'], tbulk: ['Coolant temperature', '°C', 1, 'heat'], twarm: ['Coolant warms by', '°C/m', 1, 'heat'], thtc: ['Heat transfer coefficient', 'W/m²·K', 1, 'heat'],
 };
 export const PULL = {      // what the magnetic field does to a part
-  mFx: ['Magnetic force sideways', 'N', 1, 'magnetic'], mFy: ['Magnetic force up', 'N', 1, 'magnetic'], mTq: ['Magnetic turning force', 'N·m', 1, 'magnetic'],
+  mFx: ['Magnetic force sideways', 'N', 1, 'magnetic'], mFy: ['Magnetic force up', 'N', 1, 'magnetic'], mTq: ['Magnetic turning force', 'N·m', 1, 'magnetic'], meddy: ['Heat of induced currents', 'W', 1, 'magnetic', 'timed'],
 };
 export const WOUND = {      // of a whole coil
-  mlink: ['Flux through the turns', 'mWb', 1e3, 'magnetic'], mind: ['Inductance', 'mH', 1e3, 'magnetic'], mres: ['Coil resistance', 'Ω', 1, 'magnetic'], mloss: ['Heat made in the coil', 'W', 1, 'magnetic'],
+  mlink: ['Flux through the turns', 'mWb', 1e3, 'magnetic'], mind: ['Inductance', 'mH', 1e3, 'magnetic'], mres: ['Coil resistance', 'Ω', 1, 'magnetic'], mloss: ['Heat made in the coil', 'W', 1, 'magnetic'], mcur: ['Current in the wire', 'A', 1, 'magnetic', 'timed'], mvolt: ['Voltage across the coil', 'V', 1, 'magnetic', 'timed'],
 };
 export const WHOLE = {      // of the part or beam as a whole
   freq: ['Natural frequency', 'Hz', 1, 'structure'], factor: ['Buckling factor', '×', 1, 'structure'], pcr: ['Push at buckling', 'kN', 1e-3, 'structure', 'beam'], weight: ['Weight', 'kg', 1, 'structure'], area: ['Section area', 'mm²', 1e6, 'structure', 'beam'], I1: ['Second moment, strongest way', 'cm⁴', 1e8, 'structure', 'beam'], I2: ['Second moment, weakest way', 'cm⁴', 1e8, 'structure', 'beam'], J: ['Twisting constant', 'cm⁴', 1e8, 'structure', 'beam'], mstored: ['Energy in the magnetic field', 'J', 1, 'magnetic'],

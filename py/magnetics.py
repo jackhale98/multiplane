@@ -1,4 +1,4 @@
-"""Steady magnetic fields: coils, magnets and iron, and the open space around them.
+"""Magnetic fields: coils, magnets and iron, the open space around them, and over time the currents that a changing field induces.
 
 The unknown is the vector potential. In a flat part it points out of the page: B = (dA/dy, -dA/dx). In a round part it runs
 round the axis, and the unknown is a = A / r, which is smooth on the axis: B = (-r da/dz, 2 a + r da/dr).
@@ -15,7 +15,7 @@ from engine import EngineError, MM
 
 MU0 = 4e-7 * math.pi; NU0 = 1 / MU0
 AIR, FAR = "~air", "~far"
-ORDER = 3
+ORDER = 3; IRON = 6
 
 
 # ------------------------------------------------------------------ the space around the part
@@ -125,21 +125,122 @@ def places(V):
     return np.c_[out[1] / out[0], out[2] / out[0]]
 
 
+class Memory:
+    """What makes a field slow to change. In a solid conductor the current is J = -s (dA/dt + e): e is the same all over a piece and
+    makes its net current what it has to be, nothing for a loose piece and the coil's current for a solid bar. A coil fed with a
+    voltage takes a current that depends on how fast its flux grows. Both add a term of rank one per piece to the equations, which
+    is put in after the factorisation. A here is the whole potential, that of the field from outside included."""
+    def __init__(self, F):
+        self.F = F; r = self.r = F.r; mesh, w, V = r.mesh, r.w, F.V; u, v = V.TnT(); ax = x if r.axi else CF(1); g = 1 / x if r.axi else CF(1); self.k = k = 2 * math.pi if r.axi else r.job["thickness"] * MM; T0 = CF(float(r.job.get("Tref", 20))); sig = {d: r.expr(r.dom[d]["mat"]["sigma"], T0) for d in F.eddy}; self.solves = 0
+        self.M = BilinearForm(V); self.M += 0 * x * u * v * dx
+        if F.eddy: self.M += (mesh.MaterialCF(sig, default=0) * ax * ax * u * v * w) * dx(definedon=r.mats(F.eddy))
+        self.M.Assemble(); solid = {p["region"]: (i, F.turn * p["way"]) for i, c in enumerate(F.coils) if c.get("solid") for p in c["parts"] if p["region"] in F.eddy}; loose = [] if r.axi else [g_ for g_ in r.bodies([d for d in F.eddy if d not in solid]) if not any(F.on_along(e) for e in r.seg if r.edge_sides(e) & set(g_))]
+        self.bits = []
+        for ids, own in [([d], q) for d, q in solid.items()] + [(g_, None) for g_ in loose]:
+            sg = mesh.MaterialCF({d: sig[d] for d in ids}, default=0); D = dx(definedon=r.mats(ids)); m = LinearForm(sg * g * ax * v * w * D).Assemble().vec.FV().NumPy().copy(); self.bits.append(dict(ids=ids, m=m, s=float(Integrate(sg * g * g * w * D, mesh)), own=own, e=Parameter(0.0)))
+        self.W, self.R, self.volt = [], {}, []
+        for i, c in enumerate(F.coils):
+            mine = [b for b in self.bits if b["own"] and b["own"][0] == i]
+            if mine: W = sum(k * b["own"][1] / b["s"] * b["m"] for b in mine); R = k * k * sum(1 / b["s"] for b in mine)
+            else:
+                W = F.winding(c); ids = [p["region"] for p in c["parts"]]; have = all(r.dom[d]["mat"].get("sigma") not in (None, 0) for d in ids)
+                R = float(Integrate(mesh.MaterialCF({d: F.wound[d] ** 2 / c["fill"] / r.expr(r.dom[d]["mat"]["sigma"], T0) for d in ids}, default=0) * w * dx(definedon=r.mats(ids)), mesh)) if have else 0.0
+            if c.get("U") is not None:
+                if not R: raise EngineError("coil", "A coil fed with a voltage needs a material that conducts, because its resistance decides the current.", regions=[p["region"] for p in c["parts"]])
+                if F.loose and F.nets[c["id"]]: raise EngineError("coil", "A coil fed with a voltage needs its return side in the drawing, or a mirror line the field runs along.", regions=[p["region"] for p in c["parts"]])
+                self.volt.append(i)
+            self.W.append(W); self.R[c["id"]] = R + float(c.get("Rx") or 0)
+        self.ranks = [(b["m"], -1 / b["s"]) for b in self.bits] + [(self.W[i], 1 / self.R[F.coils[i]["id"]]) for i in self.volt]
+        # the potential of an even field from outside, where it matters
+        ids = sorted({*F.eddy, *(p["region"] for i in self.volt for p in F.coils[i]["parts"])}); self.out = []; cx, cy = np.array(F.space["c"]) * MM
+        for f in ((CF(0), CF(.5)) if r.axi else (y - cy, -(x - cx))):
+            q = GridFunction(V)
+            if ids and F.winds: q.Set(f, definedon=r.mats(ids))
+            self.out.append(q.vec.FV().NumPy().copy())
+        # what each current and each part of the outside field adds to the loads
+        def one(I, o, net=0.0): F.feed(I, o); F.netp.Set(net); F.ff.Assemble(); return F.ff.vec.FV().NumPy().copy()
+        z = [0.0] * len(F.coils); self.base = one(z, (0, 0)); sheet = one(z, (0, 0), 1.0) - self.base if F.loose else 0 * self.base; self.feeds = [W + F.nets[c["id"]] * sheet for W, c in zip(self.W, F.coils)]; self.winds = [one(z, o) - self.base if F.winds else 0 * self.base for o in ((1, 0), (0, 1))]
+        self.Yd = GridFunction(V); self.Je = {d: -sig[d] * (ax * self.Yd + b["e"] * g) for b in self.bits for d in b["ids"]}; self.Je.update({d: -sig[d] * ax * self.Yd for d in F.eddy if d not in self.Je})
+        self.heat = r.on["heat"] and bool(F.eddy); self.L = L2(mesh, order=2, definedon=r.mats(F.eddy)) if self.heat else None; self.Q = GridFunction(self.L) if self.heat else None; self.qq = mesh.MaterialCF({d: j * j / sig[d] for d, j in self.Je.items()}, default=0)
+        self.tmp, self.t2 = self.M.mat.CreateColVector(), self.M.mat.CreateColVector(); self.held = None; self.N = None; self.free = np.zeros(V.ndof, bool); self.free[F.S.idx] = True
+
+    def lift(self, o): return o[0] * self.out[0] + o[1] * self.out[1]
+
+    def mass(self, v):
+        self.tmp.FV().NumPy()[:] = v; self.t2.data = self.M.mat * self.tmp; q = self.t2.FV().NumPy().copy()
+        for z, c in self.ranks: q += c * float(z @ v) * z
+        return q
+
+    def change(self, vec): return vec + self.up - self.before
+    def pull(self, vec): return self.mass(self.change(vec)) / self.h
+    def energy(self, vec): d = self.change(vec); return .5 * float(d @ self.mass(d)) / self.h
+
+    def solve(self, mat, g, renew=False):
+        S = self.F.S; self.solves += 1
+        if renew or self.held != self.h:
+            if self.N is None: self.N = self.M.mat.CreateMatrix()
+            self.N.AsVector().data = mat.AsVector() + (1 / self.h) * self.M.mat.AsVector(); d = S.solve(self.N, g); self.held = self.h
+            if self.ranks: self.Z = np.array([S.again(z) for z, _ in self.ranks]); z = np.array([z[S.idx] for z, _ in self.ranks]); self.zz = z; self.cap = np.linalg.inv(np.diag([self.h / c for _, c in self.ranks]) + z @ self.Z.T)
+        else: d = S.again(g)
+        return d - (self.cap @ (self.zz @ d)) @ self.Z if self.ranks else d
+
+    def begin(self, y0):
+        F, c = self.F, self.r.clock; self.y0 = y0; big = 0.0; self.nv = self.r.mesh.nv
+        for q, f in zip(F.coils, self.feeds): big += (c.top(q["U"]) / self.R[q["id"]] if q.get("U") is not None else c.top(q["amps"])) * float(np.abs(F.S.again(f)).max())
+        big += sum(c.top(q) * float(np.abs(a).max()) for q, a in zip(F.gust, self.out)); self.floor = max(.02 * big, 1e-6 * float(np.abs(y0).max()), 1e-300); self.seen = 0.0; self.lost = [np.zeros(self.L.ndof if self.heat else 1)]; self.sq = [np.zeros(len(F.coils))]; self.sum = [self.lost[0].copy(), self.sq[0].copy()]
+
+    def amps(self, rate):      # of every coil, now
+        c = self.r.clock; return [(c.value(q["U"]) - float(self.W[i] @ rate)) / self.R[q["id"]] if q.get("U") is not None else c.value(q["amps"]) for i, q in enumerate(self.F.coils)]
+
+    def volts(self, i): q = self.F.coils[i]; return self.R[q["id"]] * q["I"] + float(self.W[i] @ self.Yd.vec.FV().NumPy())
+
+    def show(self, rate, I):
+        self.Yd.vec.FV().NumPy()[:] = rate
+        for b in self.bits: b["e"].Set(-(float(b["m"] @ rate) + (self.k * b["own"][1] * I[b["own"][0]] if b["own"] else 0)) / b["s"])
+
+    def stage(self, before, h, t, guess):
+        F, c = self.F, self.r.clock; c.set(t); o = [c.value(q) for q in F.gust]; I = [0.0 if q.get("U") is not None else c.value(q["amps"]) for q in F.coils]; F.feed(I, o); fv = self.base + o[0] * self.winds[0] + o[1] * self.winds[1]
+        for i, (q, f) in enumerate(zip(F.coils, self.feeds)): fv = fv + (c.value(q["U"]) / self.R[q["id"]] if q.get("U") is not None else I[i]) * f
+        self.before, self.h, self.up = before, h, self.lift(o); vec = F.A.vec.FV().NumPy(); vec[:] = guess - self.up; vec[~self.free] = 0
+        try: F.settle(fv, self)
+        except FloatingPointError: self.held = None; raise
+        return vec + self.up
+
+    def judge(self, err, u):
+        self.seen = max(self.seen, float(np.abs(u - self.y0)[:self.nv].max())); d = np.zeros(len(err)); d[self.F.S.idx] = self.solve(None, self.mass(err) / self.held); return float(np.abs(d[:self.nv]).max()) / max(self.seen, self.floor) / self.r.clock.tol
+
+    def each(self, t, h, parts, want):
+        """Add up what a step turns into heat, and note the sum at the moments that are kept."""
+        c = self.r.clock; a, b = 0 * self.sum[0], 0 * self.sum[1]
+        for g, s, k in parts:
+            c.set(t + s * h); I = self.amps(k); b += g * h * np.square(I)
+            if self.heat: self.show(k, I); self.Q.Set(self.qq); a += g * h * self.Q.vec.FV().NumPy()
+        for q in want: s = min(1.0, (q - t) / h); self.lost.append(self.sum[0] + s * a); self.sq.append(self.sum[1] + s * b)
+        self.sum = [self.sum[0] + a, self.sum[1] + b]
+
+
 class Field:
     def __init__(self, run):
-        r = self.r = run; m = r.job.get("magnetics") or {}; self.coils, self.magnets, self.outside = m.get("coils", []), m.get("magnets", {}), [float(c) for c in m.get("outside", (0, 0))]; self.space = r.mesh._space; mesh = r.mesh
+        r = self.r = run; m = r.job.get("magnetics") or {}; self.coils, self.magnets, self.outside = m.get("coils", []), m.get("magnets", {}), m.get("outside", (0, 0)); self.space = r.mesh._space; mesh = r.mesh
         self.area = {d: float(Integrate(CF(1) * dx(definedon=r.mats([d])), mesh)) for d in r.dom}; self.all = "|".join([*r.dom, AIR]); self.near = mesh.Materials(self.all); self.far = mesh.Materials(FAR)
         self.J = {}      # amps per square metre, out of the page. Round a round part the current runs along the angle, which on the drawn side points into the page
-        self.turn = -1 if r.axi else 1
+        self.turn = -1 if r.axi else 1; self.clock = r.clock; self.when = {c["id"]: c.get("I", 0.0) for c in self.coils}; self.wound = {p["region"]: self.turn * p["way"] * c["N"] / self.area[p["region"]] for c in self.coils for p in c["parts"]}; self.coils = [{**c, "I": self.amp(c), "amps": c.get("I", 0.0)} for c in self.coils]
         for c in self.coils:
-            for p in c["parts"]: self.J[p["region"]] = self.turn * p["way"] * c["N"] * c["I"] / self.area[p["region"]]
+            for p in c["parts"]: self.J[p["region"]] = self.wound[p["region"]] * c["I"]
+        self.blow = self.outside if not r.clock else [r.clock.value(q) for q in m.get("outside", (0, 0))]; self.gust = m.get("outside", (0, 0)); self.outside = self.blow
         mat = lambda d: r.dom[d]["mat"]; self.iron = [d for d in r.dom if mat(d).get("bh")]; self.pm = [d for d in self.magnets if d in r.dom]
         for d in r.dom:
             if d in self.pm and d in self.J: raise EngineError("magnet", "A region can be a coil or a magnet, not both.", regions=[d])
         self.soft = [d for d in r.dom if d not in self.pm and (d in self.iron or isinstance(mat(d).get("mur"), (int, float)) and abs(mat(d)["mur"] - 1) > .01 or isinstance(mat(d).get("mur"), list))]
-        self.active = [d for d in r.dom if d in self.soft or d in self.pm or d in self.J]
+        solid = [p["region"] for c in self.coils if c.get("solid") for p in c["parts"]]; self.eddy = [d for d in r.dom if mat(d).get("sigma") not in (None, 0) and (d in solid or d in m.get("eddy", []) and d not in self.J)] if r.clock else []
+        self.active = [d for d in r.dom if d in self.soft or d in self.pm or d in self.J or d in self.eddy]; self.winds = any(isinstance(q, list) or q for q in self.gust)
+        if r.clock:
+            if not self.J and not self.pm and not self.winds: raise EngineError("nosource", "Nothing makes a magnetic field yet. Add a coil or a magnet.")
+            return
         if not self.J and not self.pm and not any(self.outside): raise EngineError("nosource", "Nothing makes a magnetic field yet. Add a coil or a magnet.")
         if any(c["parts"] and (c["N"] * c["I"] == 0) for c in self.coils) and not self.pm and not any(self.outside) and not any(self.J.values()): raise EngineError("nosource", "The coils carry no current, and there is no magnet, so there is no field.")
+
+    def amp(self, c): return float(c["I"]) if not self.clock else 0.0 if c.get("U") is not None else self.clock.value(c.get("amps", c.get("I")))
 
     def heat(self):
         """What the coils turn into heat, as heat sources the thermal solve understands: (N I / area)^2 / (fill x conductivity)."""
@@ -147,7 +248,8 @@ class Field:
         for c in self.coils:
             for p in c["parts"]:
                 s = self.r.dom[p["region"]]["mat"].get("sigma")
-                if s in (None, 0): continue
+                if s in (None, 0) or p["region"] in self.eddy: continue
+                if self.clock: I = self.when[c["id"]] if c.get("U") is None else ["call", "sqrt", ["table", ["var", "t"], self.square[c["id"]]]]; k = ["*", self.wound[p["region"]], I]; out.append(dict(region=p["region"], Q=["/", ["*", k, k], ["*", c["fill"], s]], coil=c["id"])); continue
                 out.append(dict(region=p["region"], Q=["/", self.J[p["region"]] ** 2 / c["fill"], s], coil=c["id"]))
         return out
 
@@ -167,12 +269,14 @@ class Field:
             X, Y = (x - m["x"] * MM) if not self.r.axi else x, (y - m["y"] * MM) if not self.r.axi else CF(0); q = sqrt(X * X + Y * Y + 1e-24); return CF((X / q, Y / q)) * (-1 if m.get("in") else 1)
         a = math.radians(m["angle"]); return CF((math.cos(a), math.sin(a)))
 
-    def solve(self):
+    def prepare(self):
+        """The equations of the field, with the currents and the field from outside as numbers that can be changed later."""
         r, mesh, w = self.r, self.r.mesh, self.r.w; import time; t = time.time(); T = r.G.get("T"); dom = r.dom; mat = lambda d: dom[d]["mat"]
+        if T is None and self.clock: T = CF(float(r.job.get("Tref", 20)))
         along = [e for L in self.space["lines"] if L["way"] == "along" for e in L["edges"]]; geo = {s["id"] for s in self.space["segs"]}
         lineon = [s["id"] for s, v in zip(r.job["segs"], self.space["void"]) if v]      # every drawn edge that lies on a mirror line, not just the one that was picked
         if along: along = [e for e in lineon if self.on_along(e)] + [g for g in geo if g.startswith("~along")]
-        V = self.V = H1(mesh, order=ORDER, dirichlet="|".join(["~R2"] + along)); u, v = V.TnT(); self.A = gf = GridFunction(V)
+        V = self.V = H1(mesh, order=ORDER, dirichlet="|".join(["~R2"] + along)); u, v = V.TnT(); self.A = GridFunction(V)
         # reluctivity, remanence and curves
         self.nu = mesh.MaterialCF({d: 1 / (MU0 * r.expr(mat(d).get("mur") or 1.0, T)) for d in dom if d not in self.iron or d in self.pm}, default=NU0)
         for d in self.pm:
@@ -181,41 +285,107 @@ class Field:
         self.curves = {}; self.full = {}
         for d in self.iron:
             if d not in self.pm: self.curves[d], self.full[d] = steel(mat(d)["bh"])
-        b0 = self.b0 = CF(tuple(self.outside)) if not r.axi else CF((0, self.outside[1])); self.Jz = mesh.MaterialCF(self.J, default=0); flat = [d for d in dom if d not in self.curves]; B = lambda q: self.curl(q); ax = x if r.axi else CF(1); F = self.near; plain = mesh.Materials("|".join([*flat, AIR]))
-        if any(self.outside):
+        self.out = [Parameter(float(q)) for q in self.outside]; b0 = self.b0 = CF(tuple(self.out)) if not r.axi else CF((0, self.out[1])); self.Jp = {d: Parameter(j) for d, j in self.J.items()}; self.Jz = mesh.MaterialCF(self.Jp, default=0); flat = [d for d in dom if d not in self.curves]; B = lambda q: self.curl(q); ax = x if r.axi else CF(1); F = self.near; plain = mesh.Materials("|".join([*flat, AIR]))
+        if self.winds or any(self.outside):
+            o_ = self.outside if not self.clock else [self.clock.top(q) for q in self.gust]
             for L in self.space["lines"]:
-                n = abs(L["d"][0] * self.outside[1] - L["d"][1] * self.outside[0]) if L["way"] == "along" else abs(np.dot(L["d"], self.outside)) if L["way"] == "across" else abs(self.outside[0])
-                if n > 1e-9 * math.hypot(*self.outside): raise EngineError("mirror", "The field from outside doesn't fit the mirror line. It has to run along a line the field runs along, and straight through a line the field crosses." if L["way"] != "axis" else "Around a round part, the field from outside can only point up or down.", edges=L.get("edges"))
-        o = 2 * ORDER + (1 if r.axi else 0); none = 0 * x * u * v * dx; K = BilinearForm(V); K += none; K += (self.nu * InnerProduct(B(u), B(v)) * w).Compile() * dx(definedon=plain, bonus_intorder=1); depth = 2 * math.pi if r.axi else r.job["thickness"] * MM; K += (self.ring(u, v) * (depth * x if r.axi else depth)).Compile() * dx(definedon=self.far, bonus_intorder=4)
-        f = LinearForm(V); f += (self.Jz * ax * v * w) * dx(definedon=F)
+                n = abs(L["d"][0] * o_[1] - L["d"][1] * o_[0]) if L["way"] == "along" else abs(np.dot(L["d"], o_)) if L["way"] == "across" else abs(o_[0])
+                if n > 1e-9 * math.hypot(*o_): raise EngineError("mirror", "The field from outside doesn't fit the mirror line. It has to run along a line the field runs along, and straight through a line the field crosses." if L["way"] != "axis" else "Around a round part, the field from outside can only point up or down.", edges=L.get("edges"))
+        o = 2 * ORDER + (1 if r.axi else 0); none = 0 * x * u * v * dx; K = BilinearForm(V); K += none; K += (self.nu * InnerProduct(B(u), B(v)) * w).Compile() * dx(definedon=plain, bonus_intorder=1); depth = 2 * math.pi if r.axi else r.job["thickness"] * MM; K += (self.ring(u, v) * (depth * x if r.axi else depth)).Compile() * dx(definedon=self.far, bonus_intorder=4); self.Kf = K
+        f = self.ff = LinearForm(V); f += (self.Jz * ax * v * w) * dx(definedon=F)
         if self.pm: f += (self.nu * InnerProduct(self.Br, B(v)) * w) * dx(definedon=r.mats(self.pm))
-        if any(self.outside): f += ((NU0 - self.nu) * InnerProduct(b0, B(v)) * w) * dx(definedon=plain)
+        if self.winds: f += ((NU0 - self.nu) * InnerProduct(b0, B(v)) * w) * dx(definedon=plain)
         # Current that doesn't come back within the drawing would make the potential grow without end. An even sheet of return
         # current on the circle takes that part away. A sheet like that makes no field inside the circle, so nothing changes there.
-        self.net = float(Integrate(self.Jz * dx(definedon=F), mesh)); gross = sum(abs(j) * self.area[d] for d, j in self.J.items()); self.loose = not r.axi and self.space["open"] and abs(self.net) > 1e-6 * max(gross, 1e-300)
-        if self.loose: f += -self.net / (self.space["arc"] * self.space["R1"] * MM) * v * w * ds(definedon=mesh.Boundaries("~R1"))
-        K.Assemble(); f.Assemble(); free = np.array(list(V.FreeDofs()), bool); idx = np.flatnonzero(free); S = self.S = engine.DirectSolver(idx, places(V)); vec, fv = gf.vec.FV().NumPy(), f.vec.FV().NumPy(); vec[:] = 0; r.tick("setup", t)
-        b2 = lambda q: InnerProduct(B(q) + b0, B(q) + b0); hist = []
+        self.count(); nets = {c["id"]: sum(p["way"] for p in c["parts"]) * c["N"] for c in self.coils}; self.nets = nets; self.loose = not r.axi and self.space["open"] and (any(nets.values()) and self.clock is not None or abs(self.net) > 1e-6 * max(sum(abs(j) * self.area[d] for d, j in self.J.items()), 1e-300)); self.netp = Parameter(self.net)
+        if self.loose: f += -self.netp / (self.space["arc"] * self.space["R1"] * MM) * v * w * ds(definedon=mesh.Boundaries("~R1"))
+        self.fresh = True; self.lasting = not any(engine.uses(mat(d).get("mur"), "T") for d in dom); self.keen = any(q["qty"] == "mind" for q in r.job["probes"]); K.Assemble(); free = np.array(list(V.FreeDofs()), bool); idx = np.flatnonzero(free); self.S = engine.DirectSolver(idx, places(V)); self.a = None; self.b2 = lambda q: InnerProduct(B(q) + b0, B(q) + b0)
         if self.curves:
-            a = BilinearForm(V); a += none; tiny = 1e-12
-            for d, c in self.curves.items(): a += Variation((c.Integrate()(sqrt(b2(u) + tiny)) * w).Compile() * dx(definedon=r.mats([d]), bonus_intorder=1))
-            if any(self.outside): a += Variation((-NU0 * InnerProduct(b0, B(u)) * w).Compile() * dx(definedon=r.mats(list(self.curves))))
-            res, lin = gf.vec.CreateVector(), gf.vec.CreateVector(); E = lambda: a.Energy(gf.vec) + .5 * InnerProduct(gf.vec, (K.mat * gf.vec).Evaluate()) - float(fv @ vec); now = E();
-            for it in range(40):
-                t = time.time(); a.Apply(gf.vec, res); a.AssembleLinearization(gf.vec); lin.data = K.mat * gf.vec; a.mat.AsVector().data += K.mat.AsVector(); r.tick("assemble", t); g = res.FV().NumPy() + lin.FV().NumPy() - fv
-                t = time.time(); d = S.solve(a.mat, g); r.tick("linear solve", t); old = vec.copy(); s = 1.0; slope = float(g[idx] @ d)
-                size = max(np.abs(old[idx]).max(), np.abs(d).max(), 1e-300); e = float(np.abs(d).max() / size); hist.append(e); done = e < 1e-9 or slope <= 1e-13 * max(abs(now), 1e-300)
-                while True:      # the answer has the least energy, so every step has to lower it
-                    vec[idx] = old[idx] - s * d; new = E()
-                    if done or new <= now - 1e-4 * s * slope or s < 1e-4: break
-                    s *= .5
-                now = new; r.steps += 1; r.log(f"magnetic field, step {it + 1}: change {e:.1e}")
-                if not np.isfinite(e): raise EngineError("diverged", "The magnetic field could not be solved.")
-                if done: break
-            else: raise EngineError("diverged", "The magnetic field did not settle. Check the magnetisation curve of the iron.")
-            self.K = a.mat
-        else: t = time.time(); vec[idx] = S.solve(K.mat, fv); self.K = K.mat; r.tick("linear solve", t)
-        r.G["A"] = gf; r.meta["dofsM"] = int(len(idx)); r.meta["residualM"] = S.worst; r.meta["newtonM"] = hist; self.fields(); self.__dict__.pop("_coils", None); self.coil_data()      # now, while the solver still holds these equations
+            a = self.a = BilinearForm(V); a += none; tiny = 1e-12; same = {TRIG: IntegrationRule(TRIG, IRON + (1 if r.axi else 0))}; one = 0 * u * v * dx(intrules={TRIG: IntegrationRule([(1 / 3, 1 / 3)], [.5])}); self.slope = BilinearForm(V); self.slope += one; self.push = LinearForm(V); b_ = B(self.A) + b0; m_ = sqrt(self.b2(self.A) + tiny)
+            for d, c in self.curves.items():      # its first and second derivative written out, which is quicker than letting the program find them
+                nu = c(m_) / m_; more = (c.Differentiate()(m_) - nu) / (m_ * m_); q = dx(definedon=r.mats([d]), intrules=same); self.push += (nu * w).Compile() * InnerProduct(b_, B(v)) * q; self.slope += ((nu * w).Compile() * InnerProduct(B(u), B(v)) + (more * w).Compile() * InnerProduct(b_, B(u)) * InnerProduct(b_, B(v))) * q
+            if self.winds: self.push += -NU0 * w * InnerProduct(b0, B(v)) * dx(definedon=r.mats(list(self.curves)))
+            for d, c in self.curves.items(): a += Variation((c.Integrate()(sqrt(self.b2(u) + tiny)) * w).Compile() * dx(definedon=r.mats([d]), intrules=same))      # summed at the same points, so that it falls exactly as the equations say
+            if self.winds: a += Variation((-NU0 * InnerProduct(b0, B(u)) * w).Compile() * dx(definedon=r.mats(list(self.curves))))
+        r.G["A"] = self.A; r.meta["dofsM"] = int(len(idx)); r.tick("setup", t)
+
+    def count(self): self.net = float(sum(j * self.area[d] for d, j in self.J.items())); return self.net
+
+    def feed(self, amps, outside=None):
+        """Change the currents and the field from outside."""
+        for c, I in zip(self.coils, amps):
+            c["I"] = float(I)
+            for p in c["parts"]: d = p["region"]; self.J[d] = self.wound[d] * c["I"]; self.Jp[d].Set(self.J[d])
+        self.netp.Set(self.count())
+        if outside is not None: self.outside = [float(q) for q in outside]; [q.Set(k) for q, k in zip(self.out, self.outside)]
+
+    def settle(self, fv, held=None):
+        """The field that balances these sources. held: what resists a change of the field over a step in time, see Memory."""
+        r, S, K = self.r, self.S, self.Kf; import time; gf = self.A; vec = gf.vec.FV().NumPy(); idx = S.idx; hist = []
+        if self.a is None:
+            t = time.time()
+            if held is None: vec[idx] = S.solve(K.mat, fv) if self.fresh or engine.DirectSolver.last is not S else S.again(fv); self.fresh = False; self.K = K.mat
+            else: g = held.pull(vec) - fv; g += (K.mat * gf.vec).Evaluate().FV().NumPy(); vec[idx] -= held.solve(K.mat, g)
+            r.tick("linear solve", t); return hist
+        a, push, slope_ = self.a, self.push, self.slope; lin = gf.vec.CreateVector(); E = lambda: a.Energy(gf.vec) + .5 * InnerProduct(gf.vec, (K.mat * gf.vec).Evaluate()) - float(fv @ vec) + (held.energy(vec) if held else 0); now = E() if held is None else None; near = 1e-9 if held is None else 2e-5
+        last = None; careful = False
+        for it in range(40):
+            t = time.time(); push.Assemble(); lin.data = K.mat * gf.vec; renew = held is None or held.held != held.h or last is not None and last > .2 or careful
+            if renew: slope_.Assemble(); slope_.mat.AsVector().data += K.mat.AsVector()
+            r.tick("assemble", t); g = push.vec.FV().NumPy() + lin.FV().NumPy() - fv
+            if held: g = g + held.pull(vec)
+            t = time.time(); d = S.solve(slope_.mat, g) if held is None else held.solve(slope_.mat, g, renew); r.tick("linear solve", t); old = vec.copy(); s = 1.0; slope = float(g[idx] @ d)
+            size = max(np.abs(old[idx]).max(), np.abs(d).max(), 1e-300); e = float(np.abs(d).max() / size); last = e / hist[-1] if hist and not renew else None; hist.append(e); done = e < near or now is not None and slope <= 1e-13 * max(abs(now), 1e-300)
+            gain = e / hist[-2] if len(hist) > 1 else 0.0; brief = held is not None and e < .1 and gain < .5; careful = held is not None and not brief and len(hist) > 1      # close by and closing in, there is no need to look at the energy
+            if brief: vec[idx] = old[idx] - d; now = None
+            elif now is None: now = E()
+            while not brief:      # the answer has the least energy, so every step has to lower it
+                vec[idx] = old[idx] - s * d; new = E()
+                if done or new <= now - 1e-4 * s * slope or s < 1e-4: break
+                s *= .5
+            if not brief: now = new
+            r.steps += 1
+            if held is None and not self.clock: r.log(f"magnetic field, step {it + 1}: change {e:.1e}")
+            if not np.isfinite(e): raise EngineError("diverged", "The magnetic field could not be solved.") if held is None else FloatingPointError()
+            if done: break
+        else: raise EngineError("diverged", "The magnetic field did not settle. Check the magnetisation curve of the iron.") if held is None else FloatingPointError()
+        self.K = slope_.mat; return hist
+
+    def solve(self):
+        r = self.r
+        if not hasattr(self, "V"): self.prepare()
+        elif not self.lasting: self.Kf.Assemble(); self.fresh = True      # the iron or the air has another temperature now
+        if self.clock: self.feed([self.amp(c) for c in self.coils], [self.clock.value(q) for q in self.gust])
+        self.ff.Assemble(); r.meta["newtonM"] = self.settle(self.ff.vec.FV().NumPy()); r.meta["residualM"] = self.S.worst
+        if not hasattr(self, "B"): self.fields()
+        self.fade()
+        if not self.clock: self.coil_data()      # now, while the solver still holds these equations
+
+    def fade(self): self.__dict__.pop("_coils", None); self.__dict__.pop("_f", None)
+
+    # -------------------------------------------------------------- over time
+    def remembers(self): return bool(self.eddy) or any(c.get("U") is not None for c in self.coils) or bool(self.coils) and any(q["qty"] == "mvolt" for q in self.r.job["probes"])      # the voltage needs to know how fast the field changes
+
+    def march(self):
+        """Follow the field through time. A changing field drives currents through every solid conductor, and these hold it back."""
+        import march, time; r, c = self.r, self.clock; self.prepare(); self.mem = m = Memory(self); start = c.settled.get("magnetic"); c.set(0); I0 = [0.0] * len(self.coils) if not start else [c.value(q["U"]) / m.R[q["id"]] if q.get("U") is not None else c.value(q["amps"]) for q in self.coils]
+        out0 = [c.value(q) for q in self.gust]; self.feed(I0, out0); self.ff.Assemble(); self.settle(self.ff.vec.FV().NumPy()); y0 = self.A.vec.FV().NumPy() + m.lift(out0); m.begin(y0)
+        t, Y, dY = march.march(c, y0, m.stage, m.judge, "magnetic field at", opening=False, each=m.each); r.steps += m.solves; self.track = dict(t=t, Y=Y, rate=dY); n = len(t); amps = []
+        for i in range(n): c.set(t[i]); amps.append(m.amps(dY[i]))
+        self.track["I"] = amps; W = np.array(m.lost); q = np.diff(np.array(m.sq), axis=0) / np.diff(t)[:, None] if len(m.sq) > 1 else None; mid = lambda s: np.maximum(np.concatenate([s[:1], (s[:-1] + s[1:]) / 2, s[-1:]]), 0)      # loss at each moment, so that the energy between moments is right
+        self.square = {k["id"]: [[float(a), float(b)] for a, b in zip(t, mid(q)[:, i])] for i, k in enumerate(self.coils)}
+        if self.eddy and r.on["heat"]:
+            P = mid(np.diff(W, axis=0) / np.diff(t)[:, None]); g = GridFunction(m.L); c.follow(t, P, g.vec.FV().NumPy()); self.warmth = [dict(region=d, Q=["par", g], eddy=True) for d in self.eddy]
+        else: self.warmth = []
+        r.meta["residualM"] = self.S.worst; self.fields()
+
+    def recall(self, i):
+        """Back to one of the kept moments."""
+        k = self.track; o = [self.clock.value(q) for q in self.gust]; self.feed(k["I"][i], o); self.A.vec.FV().NumPy()[:] = k["Y"][i] - self.mem.lift(o); self.mem.show(k["rate"][i], k["I"][i]); self.fade()
+
+    def tangent(self):      # the equations of a small change from here
+        if self.a is None: return self.Kf.mat
+        self.slope.Assemble(); self.slope.mat.AsVector().data += self.Kf.mat.AsVector(); return self.slope.mat
 
     def stored(self):
         """Energy in the field: what the drawing and the air around it hold, and what the rest of space does."""
@@ -236,12 +406,16 @@ class Field:
     def on_along(self, e):
         q = [np.array(p, float) for s in self.r.seg[e] for p in s["pts"]]; tol = 1e-6 * self.space["R1"]; return any(L["way"] == "along" and all(abs(L["d"][0] * (p[1] - L["p"][1]) - L["d"][1] * (p[0] - L["p"][0])) < tol for p in q) for L in self.space["lines"])
 
+    def current(self):
+        """All the current there is, induced currents included."""
+        return self.Jz if not self.eddy else self.r.mesh.MaterialCF({**{d: j for d, j in self.Jp.items() if d not in self.eddy}, **self.mem.Je}, default=0)
+
     def fields(self):
         """B, H, the energy put in and what is left to give, everywhere but in the ring."""
         r, mesh = self.r, self.r.mesh; self.B = B = self.curl(self.A) + self.b0; b = sqrt(InnerProduct(B, B) + 1e-24); h = {d: c(b) for d, c in self.curves.items()}
         self.H = mesh.MaterialCF({d: h[d] / b * B for d in h}, default=self.nu * (B - self.Br)); wq = {d: c.Integrate()(b) for d, c in self.curves.items()}; self.w = mesh.MaterialCF(wq, default=.5 * self.nu * InnerProduct(B - self.Br, B - self.Br)); self.co = InnerProduct(self.H, B) - self.w
         self.mur = mesh.MaterialCF({d: b / (MU0 * h[d] + 1e-12) for d in h}, default=1 / (MU0 * self.nu))
-        self.flux = self.A * (x * x * 2 * math.pi if r.axi else 1) + (self.outside[1] * math.pi * x * x if r.axi else self.outside[0] * y - self.outside[1] * x); self.__dict__.pop("_f", None)
+        self.flux = self.A * (x * x * 2 * math.pi if r.axi else 1) + (self.out[1] * math.pi * x * x if r.axi else self.out[0] * y - self.out[1] * x); self.fade(); self.Jall = self.current()
 
     # -------------------------------------------------------------- forces
     def nodal(self):
@@ -258,7 +432,7 @@ class Field:
 
     def lorentz(self, ids, at):
         """Force on the wires alone, from the current and the field they sit in."""
-        D = self.r.mats(ids); w = self.r.w * self.turn; fx, fy = -self.Jz * self.B[1], self.Jz * self.B[0]; I = lambda c: float(Integrate(c * w * dx(definedon=D), self.r.mesh)); return np.array([0.0 if self.r.axi else I(fx), I(fy), 0.0 if self.r.axi else I((x - at[0] * MM) * fy - (y - at[1] * MM) * fx)])
+        D = self.r.mats(ids); w = self.r.w * self.turn; fx, fy = -self.Jall * self.B[1], self.Jall * self.B[0]; I = lambda c: float(Integrate(c * w * dx(definedon=D), self.r.mesh)); return np.array([0.0 if self.r.axi else I(fx), I(fy), 0.0 if self.r.axi else I((x - at[0] * MM) * fy - (y - at[1] * MM) * fx)])
 
     def bodies(self): return self.r.bodies(self.active)
 
@@ -276,13 +450,13 @@ class Field:
         something else magnetic has no force of its own: it depends on what happens in the joint."""
         ids = [d for d in ids if d in self.active]; at = at or (self.centre(ids) if ids else [0, 0])
         if not ids: raise EngineError("probe", "This region isn't magnetic and carries no current, so the field doesn't push on it.")
-        out = np.zeros(3)
+        out = np.zeros(3); wire = lambda d: (d in self.J or d in self.eddy) and d not in self.soft and d not in self.pm
         for g in self.bodies():
             mine = [d for d in g if d in ids]; rest = [d for d in g if d not in ids]
             if not mine: continue
             if not rest: out += self.pull(g, at)
-            elif all(d in self.J and d not in self.soft for d in mine): out += self.lorentz(mine, at)
-            elif all(d in self.J and d not in self.soft for d in rest): out += self.pull(g, at) - self.lorentz(rest, at)
+            elif all(wire(d) for d in mine): out += self.lorentz(mine, at)
+            elif all(wire(d) for d in rest): out += self.pull(g, at) - self.lorentz(rest, at)
             else: raise EngineError("probe", "These parts touch, so there is no separate force on one of them. Measure them together, or leave a thin gap between them.", regions=rest)
         return out
 
@@ -294,14 +468,18 @@ class Field:
     def coil_data(self):
         """Of each coil: the flux its turns take up, how that grows with its current, resistance and heat."""
         if hasattr(self, "_coils"): return self._coils
-        r, vec = self.r, self.A.vec.FV().NumPy(); W = [self.winding(c) for c in self.coils]; out = []; T = r.G.get("T")
+        r, vec = self.r, self.A.vec.FV().NumPy(); W = [self.winding(c) for c in self.coils]; out = []; T = r.G.get("T"); ready = not self.clock
         for c, q in zip(self.coils, W):
             ids = [p["region"] for p in c["parts"]]; lone = not r.axi and self.space["open"] and abs(sum(p["way"] for p in c["parts"])) > 0; o = dict(id=c["id"], regions=ids, N=c["N"], I=c["I"])
             if not lone:
                 extra = float(Integrate((self.flux - self.A * (x * x * 2 * math.pi if r.axi else 1)) / (2 * math.pi * x if r.axi else 1) * r.mesh.MaterialCF({p["region"]: self.turn * p["way"] * c["N"] / self.area[p["region"]] for p in c["parts"]}, default=0) * r.w * dx(definedon=r.mats(ids)), r.mesh)) if any(self.outside) else 0.0
-                o["linked"] = float(q @ vec) + extra; d = self.S.again(q); o["L"] = float(q[self.S.idx] @ d); o["mutual"] = {c2["id"]: float(W[k][self.S.idx] @ d) for k, c2 in enumerate(self.coils) if c2 is not c}
+                o["linked"] = float(q @ vec) + extra
+                if not self.clock or self.keen:
+                    if not ready: self.S.solve(self.tangent(), q); self.fresh = ready = True
+                    d = self.S.again(q); o["L"] = float(q[self.S.idx] @ d); o["mutual"] = {c2["id"]: float(W[k][self.S.idx] @ d) for k, c2 in enumerate(self.coils) if c2 is not c}
             s = r.prop("sigma", T if T is not None else CF(20.0)); have = all(r.dom[d]["mat"].get("sigma") not in (None, 0) for d in ids); D = r.mats(ids); area = sum(self.area[d] for d in ids)
             if have: k = self.r.mesh.MaterialCF({p["region"]: (c["N"] / self.area[p["region"]]) ** 2 / c["fill"] for p in c["parts"]}, default=0); o["R"] = float(Integrate(k / s * r.w * dx(definedon=D), r.mesh)); o["loss"] = o["R"] * c["I"] ** 2
+            if have and any(d in self.eddy for d in ids): o["loss"] = float(Integrate(self.mem.qq * r.w * D_, r.mesh)) if (D_ := dx(definedon=D)) else 0.0      # a solid bar: with the crowding of its current
             o["density"] = max(c["N"] * abs(c["I"]) / self.area[d] / c["fill"] for d in ids); out.append(o)
         self._coils = out; return out
 
@@ -329,13 +507,23 @@ class Field:
         q, ids = p["qty"], p.get("regions", [])
         if q == "mstored": return self.stored()
         if q in ("mFx", "mFy", "mTq"): return float(self.force(ids, p.get("about"))[("mFx", "mFy", "mTq").index(q)])
+        if q == "meddy":
+            mine = [d for d in ids if d in self.eddy]
+            if not mine: raise EngineError("probe", "No current is induced here. That takes a solid conductor and a field that changes over time.")
+            return float(Integrate(self.mem.qq * self.r.w * dx(definedon=self.r.mats(mine)), self.r.mesh))
         cs = [c for c in self.coil_data() if set(c["regions"]) & set(ids)]
         if not cs: raise EngineError("probe", "This region isn't part of a coil.")
+        if q == "mcur": return float(cs[0]["I"])
+        if q == "mvolt":
+            i = [c["id"] for c in self.coils].index(cs[0]["id"])
+            if not hasattr(self, "mem") or not self.mem.R[cs[0]["id"]]: raise EngineError("probe", "The voltage of a coil needs a material that conducts, and a coil that is followed over time.")
+            return float(self.mem.volts(i))
         if q == "mloss" or q == "mres":
             if any("loss" not in c for c in cs): raise EngineError("probe", "The material of this coil has no electrical conductivity.")
             return float(sum(c["loss" if q == "mloss" else "R"] for c in cs))
-        if "L" not in cs[0]: raise EngineError("probe", "This coil has no return side in the drawing, so its flux has no fixed value. Add the return side, or a mirror line the field runs along.")
-        return float(cs[0]["linked" if q == "mlink" else "L"])
+        k = "linked" if q == "mlink" else "L"
+        if k not in cs[0]: raise EngineError("probe", "This coil has no return side in the drawing, so its flux has no fixed value. Add the return side, or a mirror line the field runs along.")
+        return float(cs[0][k])
 
     def edge_flux(self, edges):
         """Flux through edges, out of the region: the change of the potential along them."""

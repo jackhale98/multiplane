@@ -24,6 +24,7 @@ Object.assign(I, {
   strain: '<path d="M3 17h7v-7H3Z"/><path d="M3 10 11 3h7l-8 7M18 3v7l-8 7"/>',
   axi: '<path d="M12 2v20" stroke-dasharray="4 1.5 1 1.5"/><ellipse cx="12" cy="6" rx="8" ry="2.5"/><path d="M4 6v11c0 1.4 3.6 2.5 8 2.500s8-1.1 8-2.500V6"/>',
   beam: '<path d="M3 21v-3h3v-6H3V9h9v3H9v6h3v3Z"/><path d="M12 9 21 3M12 12l9-6V3h-9L3 9M12 18l9-6v3l-9 6M9 12.500l0 5.5" stroke-width="1.2"/>',
+  chart: '<path d="M3 3v18h18"/><path d="M5 16c3 0 3-9 6-9s3 6 5 6 2-3 5-3"/>',
   back: '<path d="m14.500 5-7 7 7 7"/>',
   on: '<path d="m9.500 5 7 7-7 7"/>',
   pause: '<path d="M8 5v14M16 5v14" stroke-width="2.6"/>',

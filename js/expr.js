@@ -1,6 +1,6 @@
 // Formula fields. Text -> small tree -> number (here) or solver coefficient (py/engine.py). No eval in either place.
-export const FUNCS = { sin: Math.sin, cos: Math.cos, tan: Math.tan, exp: Math.exp, log: Math.log, sqrt: Math.sqrt, atan: Math.atan, abs: Math.abs, step: a => +(a > 0), min: Math.min, max: Math.max, if: (c, a, b) => c > 0 ? a : b };
-const ARITY = { min: 2, max: 2, if: 3 };
+export const FUNCS = { sin: Math.sin, cos: Math.cos, tan: Math.tan, exp: Math.exp, log: Math.log, sqrt: Math.sqrt, atan: Math.atan, abs: Math.abs, step: a => +(a > 0), min: Math.min, max: Math.max, mod: (a, b) => a - b * Math.floor(a / b), if: (c, a, b) => c > 0 ? a : b };
+const ARITY = { min: 2, max: 2, mod: 2, if: 3 };
 const has = Object.hasOwn;
 export class ExprError extends Error {}
 export function parse(src) {
@@ -31,9 +31,10 @@ const OP = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '
 // Replace known names by numbers and fold constants; `free` lists names that stay symbolic (x, y, T ...).
 export function bind(a, env, free = []) {
   if (typeof a === 'number') return a;
-  if (a[0] === 'var') { if (has(env, a[1])) return env[a[1]]; if (a[1] === 'pi') return Math.PI; if (free.includes(a[1])) return a; throw new ExprError(`"${a[1]}" isn't a parameter${free.length ? ` or one of ${free.join(', ')}` : ''}.`); }
+  if (a[0] === 'var') { if (has(env, a[1])) return env[a[1]]; if (a[1] === 'pi') return Math.PI; if (free.includes(a[1])) return a; throw new ExprError(`"${a[1]}" isn't a parameter${free.length ? ` or one of ${free.join(', ')}` : a[1] === 't' ? '. A value can use the time t once the project follows changes over time, and not everywhere' : ''}.`); }
   if (a[0] === 'call') { const q = a.slice(2).map(b => bind(b, env, free)); return q.every(v => typeof v === 'number') ? FUNCS[a[1]](...q) : ['call', a[1], ...q]; }
   if (a[0] === 'neg') { const q = bind(a[1], env, free); return typeof q === 'number' ? -q : ['neg', q]; }
+  if (a[0] === 'table') { const q = bind(a[1], env, free), R = a[2]; if (typeof q !== 'number') return ['table', q, R]; const j = R.findIndex(p => p[0] > q); return j < 0 ? R.at(-1)[1] : !j ? R[0][1] : R[j - 1][1] + (R[j][1] - R[j - 1][1]) * (q - R[j - 1][0]) / (R[j][0] - R[j - 1][0]); }      // straight lines between rows, held at the ends
   const l = bind(a[1], env, free), r = bind(a[2], env, free); return typeof l === 'number' && typeof r === 'number' ? OP[a[0]](l, r) : [a[0], l, r];
 }
 export const names = (a, o = new Set()) => { if (Array.isArray(a)) { if (a[0] === 'var') o.add(a[1]); a.slice(1).forEach(b => names(b, o)); } return o; };

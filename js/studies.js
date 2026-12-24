@@ -1,6 +1,6 @@
 // Sweeps, sensitivity, optimisation, mesh check. All run many variants of the same model on the worker pool.
 import { build, readProbes, unknowns } from './job.js';
-const lean = j => ({ ...j, ccx: false });
+const lean = j => ({ ...j, ccx: false, lean: true });      // only the numbers, not the pictures
 export async function variant(pool, m, over, { signal, log, opt } = {}) {
   const b = build(m, over, { lean: true, ...opt }); if (!b.job || b.bad.length) return { over, error: b.bad[0]?.msg || 'This variant can\'t be built.' };
   const r = await pool.run(lean(b.job), { signal, log }); if (r.aborted) return { over, aborted: true }; if (r.meta.error) return { over, error: r.meta.error }; return { over, env: b.env, meta: r.meta, probes: readProbes(m, r.meta, b.env) };
@@ -12,9 +12,10 @@ export async function convergence(pool, m, { signal, onone } = {}) {      // the
   if (pool.cap) {      // a phone: one coarse solve tells how fine the finest mesh can be, then the others are spaced from there
     const r = await variant(pool, m, {}, { signal, opt: { scale: 1.5, adapt: 0 } }), d = r.meta ? unknowns(r.meta) : 0, f = 1.5 * (r.meta?.eased || 1) * (d * 1.15 / pool.cap) ** .65; if (f > .45) { limited = true; sc = [2.744, 1.96, 1.4, 1].map(k => k * f); }
   }
-  const rs = await Promise.all(sc.map(async (s, i) => { const r = await variant(pool, m, {}, { signal, opt: { scale: s, adapt: 0 } }); r.scale = s; r.i = i; if (!r.aborted) onone?.(r, ++n, sc.length); return r; })); return Object.assign(judge(m, rs), { limited });
+  const over = !!m.time?.on, runs = sc.map(async (s, i) => { const r = await variant(pool, m, {}, { signal, opt: { scale: s, adapt: 0 } }); r.scale = s; r.i = i; if (!r.aborted) onone?.(r, ++n, sc.length + (over ? 1 : 0)); return r; });
+  const tight = over && variant(pool, m, {}, { signal, opt: { scale: sc[1], adapt: 0, tol: .15 } }).then(r => { if (!r.aborted) onone?.(r, ++n, sc.length + 1); return r; }), rs = await Promise.all(runs), t = await tight; return Object.assign(judge(m, rs, t), { limited });
 }
-export function judge(m, rs) {
+export function judge(m, rs, tight) {      // `tight`: the second mesh again with much shorter time steps
   const ok = rs.filter(r => r.probes), out = { runs: rs, probes: {} }; if (ok.length < 3) return out;
   for (const id in m.probes) {
     const q = ok.map(r => ({ h: r.scale, v: r.probes[id]?.v, dofs: unknowns(r.meta) })).filter(p => Number.isFinite(p.v)); if (q.length < 3) continue;
@@ -25,6 +26,7 @@ export function judge(m, rs) {
     // 1.25x-safe error band on the finest mesh, using the observed order when it is believable
     const p = mono && order > .5 ? Math.min(order, 4) : 1, band = 1.25 * d2 / (r ** p - 1) / ref; if (mono && order > .5 && verdict !== 'growing') est = v[n - 1] + (v[n - 1] - v[n - 2]) / (r ** p - 1);
     out.probes[id] = { q, last, order, verdict, est, band: verdict === 'growing' ? Infinity : last < 1e-6 ? 0 : band };
+    const a = rs[1]?.probes?.[id]?.v, b = tight?.probes?.[id]?.v; if (Number.isFinite(a) && Number.isFinite(b)) { const o = out.probes[id]; o.steps = Math.abs(a - b) / ref; if (verdict !== 'growing') { o.band += o.steps; if (o.steps > .05) o.verdict = 'moving'; else if (o.steps > .01 && o.verdict === 'settled') o.verdict = 'close'; } }
   } return out;
 }
 export async function sensitivity(pool, m, env, names, pct, { signal, onone } = {}) {
@@ -34,7 +36,8 @@ export async function sensitivity(pool, m, env, names, pct, { signal, onone } = 
 // Derivative-free, respects bounds, survives failed variants, and always keeps the best feasible design.
 export async function optimise(pool, m, env, { goal, vars, budget = 40 }, { signal, onstep } = {}) {
   const sgn = goal.sense === 'max' ? -1 : 1, k = vars.length, seen = new Map(), log = []; let scale = null;
-  const val = r => { if (!r.probes) return [Infinity, Infinity]; const o = r.probes[goal.probe]?.v; if (!Number.isFinite(o)) return [Infinity, Infinity]; let miss = 0; for (const id in r.probes) miss += r.probes[id].pass === false ? r.probes[id].rel : 0; return [miss, sgn * o]; };
+  // when a value should be reached as late as possible, never reaching it is best
+  const val = r => { if (!r.probes) return [Infinity, Infinity]; const o = r.probes[goal.probe]?.v, never = o === Infinity && goal.sense === 'max'; if (!Number.isFinite(o) && !never) return [Infinity, Infinity]; let miss = 0; for (const id in r.probes) miss += r.probes[id].pass === false ? r.probes[id].rel : 0; return [miss, sgn * o]; };
   const better = (a, b) => a[0] > 1e-9 || b[0] > 1e-9 ? (Math.abs(a[0] - b[0]) > 1e-9 ? a[0] < b[0] : a[1] < b[1]) : a[1] < b[1] - 1e-9 * Math.abs(b[1]);
   const over = u => Object.fromEntries(vars.map((v, i) => [v.name, v.step ? Math.round((v.lo + u[i] * (v.hi - v.lo)) / v.step) * v.step : v.lo + u[i] * (v.hi - v.lo)])), key = u => Object.values(over(u)).map(x => x.toPrecision(9)).join();
   const run = async us => { const fresh = us.filter((u, i) => !seen.has(key(u)) && us.findIndex(w => key(w) === key(u)) === i).slice(0, Math.max(0, budget - log.length)); pool.warm(Math.min(fresh.length, pool.max)); await Promise.all(fresh.map(async u => { const r = await variant(pool, m, over(u), { signal }); if (r.aborted) return; r.u = u; r.score = val(r); seen.set(key(u), r); r.n = log.push(r); if (!best || better(r.score, best.score)) { best = r; r.best = true; } onstep?.(log, best); })); return us.map(u => seen.get(key(u))).filter(Boolean); };

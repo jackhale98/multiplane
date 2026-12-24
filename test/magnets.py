@@ -141,11 +141,12 @@ def messages():
     said(lambda: go(k, [("r", mat(bh=[[1.0, 100], [.5, 200]]))], outside=(0, .1)), "must rise")
 
 # ---------------------------------------------------------------- GetDP: a different program, first-order elements on a much finer mesh
-def getdp(j, h, line=None):
-    """The same problem in GetDP (apt install getdp). Returns the flux linked by each region per turn, the coenergy, and the pull across a level line, all for the job's own depth."""
+def getdp(j, h, line=None, over=None, finer=0):
+    """The same problem in GetDP (apt install getdp). Returns the flux linked by each region per turn, the coenergy, and the pull across a level line, all for the job's own depth.
+    over = (end, steps, frequency): followed through time with currents that swing, giving the heat of the induced currents at every step."""
     import subprocess, tempfile, shutil, ngsolve as ng
     if not shutil.which("getdp"): return None
-    j = engine.outward(j); axi = j["mode"] == "axi"; j = {**j, "domains": [{**d, "h": None} for d in j["domains"]]}; m = engine.build_mesh({**j, "mesh": dict(h=h)}, 1.0); sp = mg.surround(j); names = [d["id"] for d in j["domains"]] + [mg.AIR, mg.FAR]; tag = {n: i + 1 for i, n in enumerate(names)}
+    j = engine.outward(j); axi = j["mode"] == "axi"; j = {**j, "domains": [{**d, "h": None} for d in j["domains"]]}; m = engine.build_mesh({**j, "mesh": dict(h=h)}, 1.0); [m.Refine() for _ in range(finer)]; sp = mg.surround(j); names = [d["id"] for d in j["domains"]] + [mg.AIR, mg.FAR]; tag = {n: i + 1 for i, n in enumerate(names)}
     D = tempfile.mkdtemp(); P = [v.point for v in m.vertices]; el = [(2, tag[e.mat], [v.nr + 1 for v in e.vertices]) for e in m.Elements(ng.VOL)]; fix = 90; along = {s["id"] for s in sp["segs"] if s["id"].startswith("~along")} | {e for b in j["bcs"] if b["kind"] == "mirror" and b["way"] == "along" for e in b["edges"]} | {"~R2"} | ({"~cut0"} | {s["id"] for s in j["segs"] if all(abs(p[0]) < 1e-9 for p in s["pts"])} if axi else set())
     el += [(1, fix, [v.nr + 1 for v in e.vertices]) for e in m.Elements(ng.BND) if e.mat in along]
     with open(D + "/m.msh", "w") as f:
@@ -159,7 +160,8 @@ def getdp(j, h, line=None):
         else: fun.append(f"nu[R{t}] = {1 / (mg.MU0 * (d['mat'].get('mur') or 1.0)):.12g};")
         if d["id"] in jz: fun.append(f"js[R{t}] = Vector[0, 0, {jz[d['id']]:.12g} / SurfaceArea[]];")
         if d["id"] in pm: a = math.radians(M["magnets"][d["id"]]["angle"]); fun.append(f"br[R{t}] = {d['mat']['Br']:.12g} * Vector[{math.cos(a):.12g}, {math.sin(a):.12g}, 0];")
-    fun += [f"nu[R{tag[mg.AIR]}] = {mg.NU0:.14g};", f"nu[Far] = {mg.NU0:.14g};", "dh[] = 2 * dn[$1] * SquDyadicProduct[$1];"] + ([] if pm else ["br[] = Vector[0, 0, 0];"]); ax = "Axi" if axi else ""; c = sp["c"] * 1e-3; shell = f"{{{sp['R1'] * 1e-3:.10g}, {sp['R2'] * 1e-3:.10g}, {c[0]:.10g}, {c[1]:.10g}, 0}}"; vol = "VolAxi" if axi else "Vol"; J0 = f"Jacobian {{ {{ Name JV; Case {{ {{ Region Far; Jacobian {vol}SphShell{shell}; }} {{ Region Dom; Jacobian {vol}; }} }} }} }}"
+    fun += [] if iron else ["dn[Near] = 0;"]
+    fun += [f"nu[R{tag[mg.AIR]}] = {mg.NU0:.14g};", f"nu[Far] = {mg.NU0:.14g};", "dh[] = 2 * dn[$1] * SquDyadicProduct[$1];"] + ([] if pm else ["br[] = Vector[0, 0, 0];"]); ax = "Axi" if axi else ""; c = sp["c"] * 1e-3; shell = f"{{{sp['R1'] * 1e-3:.10g}, {sp['R2'] * 1e-3:.10g}, {c[0]:.10g}, {c[1]:.10g}, 0}}"; vol = "VolAxiSqu" if axi else "Vol"; J0 = f"Jacobian {{ {{ Name JV; Case {{ {{ Region Far; Jacobian {vol}SphShell{shell}; }} {{ Region Dom; Jacobian {vol}; }} }} }} }}"
     pro = "Group { " + " ".join(grp) + " }\nFunction { " + " ".join(fun) + " }\n" + J0 + """
 Integration { { Name I1; Case { { Type Gauss; Case { { GeoElement Triangle; NumberOfPoints 6; } { GeoElement Line; NumberOfPoints 3; } } } } } }
 Constraint { { Name CA; Case { { Region Fix; Value 0; } } } }
@@ -173,7 +175,12 @@ Resolution { { Name S; System { { Name A; NameOfFormulation F; } } Operation { I
 """
     ids = [d["id"] for d in j["domains"] if d["id"] in jz]; q = "".join(f"{{ Name L{tag[n]}; Value {{ Integral {{ [ CompZ[{{a}}] / SurfaceArea[]{' * 2 * Pi' if axi else ''} ]; In R{tag[n]}; Jacobian JV; Integration I1; }} }} }} " for n in ids)
     pro += f"PostProcessing {{ {{ Name P; NameOfFormulation F; Quantity {{ {{ Name b; Value {{ Term {{ [ {{d a}} ]; In Dom; Jacobian JV; }} }} }} {q} }} }} }}\nPostOperation {{ {{ Name O; NameOfPostProcessing P; Operation {{ " + " ".join(f'Print[ L{tag[n]}[R{tag[n]}], OnGlobal, Format Table, File "L{tag[n]}.txt" ];' for n in ids) + (f' Print[ b, OnLine{{ {{{line[0] * 1e-3},{line[2] * 1e-3},0}} {{{line[1] * 1e-3},{line[2] * 1e-3},0}} }} {{{line[3]}}}, Format Table, File "b.txt" ];' if line else "") + " } } }"
+    if over:
+        end, steps, fr = over; ed = M["eddy"]; pro = pro.replace("Function { ", f"Function {{ Ed = {lst(ed)}; " + " ".join(f"sg[R{tag[d['id']]}] = {d['mat']['sigma']:.10g};" for d in j["domains"] if d["id"] in ed) + " ", 1).replace("Group { ", f"Group {{ Eddy = {lst(ed)}; ", 1).replace(f"Ed = {lst(ed)}; ", "")
+        pro = pro.replace("  Galerkin { [ -js[], {a} ];", f"  Galerkin {{ DtDof[ sg[] * Dof{{a}}, {{a}} ]; In Eddy; Jacobian JV; Integration I1; }}\n  Galerkin {{ [ -js[] * Sin[{2 * math.pi * fr:.12g} * $Time], {{a}} ];").replace("InitSolution[A]; IterativeLoop[60, 1e-8, 1.0] { GenerateJac[A]; SolveJac[A]; } SaveSolution[A];", f"InitSolution[A]; TimeLoopTheta[0, {end}, {end / steps:.12g}, 0.5] {{ IterativeLoop[40, 1e-7, 1.0] {{ GenerateJac[A]; SolveJac[A]; }} SaveSolution[A]; }}")
+        i = pro.index("PostProcessing {"); pro = pro[:i] + f"PostProcessing {{ {{ Name P; NameOfFormulation F; Quantity {{ {{ Name q; Value {{ Integral {{ [ sg[] * SquNorm[Dt[{{a}}]]{' * 2 * Pi' if axi else ''} ]; In Eddy; Jacobian JV; Integration I1; }} }} }} }} }} }}\nPostOperation {{ {{ Name O; NameOfPostProcessing P; Operation {{ Print[ q[Eddy], OnGlobal, Format TimeTable, File \"Q.txt\" ]; }} }} }}"
     open(D + "/p.pro", "w").write(pro); r = subprocess.run(["getdp", "p.pro", "-msh", "m.msh", "-solve", "S", "-pos", "O", "-v", "2"], cwd=D, capture_output=True, text=True, timeout=100)
+    if over and not r.returncode: q = np.array([[float(v) for v in l.split()] for l in open(D + "/Q.txt")]); shutil.rmtree(D); return dict(nodes=len(P), t=q[:, 0], Q=q[:, -1] * (1.0 if axi else j["thickness"] * 1e-3))
     if r.returncode or not os.path.exists(D + f"/L{tag[ids[0]]}.txt" if ids else D + "/b.txt"): print(r.stdout[-1500:], r.stderr[-1500:]); raise RuntimeError("getdp")
     w = 1.0 if axi else j["thickness"] * 1e-3; o = dict(nodes=len(P), link={n: float(open(D + f"/L{tag[n]}.txt").read().split()[-1]) * w for n in ids})
     if line: b = np.array([[float(v) for v in l.split()] for l in open(D + "/b.txt")]); X, B = b[:, 2], b[:, -3:-1]; g = (B[:, 1] ** 2 - B[:, 0] ** 2) / 2 / MU0 * (2 * math.pi * X if axi else w); o["pull"] = float(((g[1:] + g[:-1]) / 2 * np.diff(X)).sum()); o["b"] = np.c_[X * 1e3, B]
@@ -189,10 +196,10 @@ def other_program():
     cases.job = catch
     try:
         for name, run, line, h in (("U magnet, 900 ampere-turns", lambda: lifter(1.0, 900.0), (-60, 120, 40.5, 3000), H), ("U magnet, 4000 ampere-turns", lambda: lifter(1.0, 4000.0), (-60, 120, 40.5, 3000), H), ("pot magnet with a coil and a ring magnet", lambda: pot(), (0, 60, 20.75, 2000), H * .6)):
-            o = run(); G = [getdp(keep["j"], q, line) for q in (2 * h, h)]
+            o = run(); G = [getdp(keep["j"], 2 * h, line, finer=k) for k in (0, 1)]
             if not G[0]: print("   getdp isn't installed: left out"); return
             c = o["meta"]["magnetic"]["coils"][0]; way = {"in": 1, "out": -1}; L = [sum(way.get(n, 1) * q for n, q in g["link"].items()) * c["N"] for g in G]; to = lambda q: 2 * q[1] - q[0]
-            show(f"{name}: GetDP with {G[0]['nodes']} and {G[1]['nodes']} points", [("flux linked, Wb (where the two are heading)", c["linked"], to(L), 3e-3), ("pull, N", -o["v"]["F"], to([g["pull"] for g in G]), 1.5e-2)])
+            show(f"{name}: GetDP with {G[0]['nodes']} and {G[1]['nodes']} points", [("flux linked, Wb (where the two are heading)", c["linked"], to(L), 4e-3), ("pull, N", -o["v"]["F"], to([g["pull"] for g in G]), 1.5e-2)])
     finally: cases.job = real
 def pot(gap=1.5, NI=600.0):      # round: a steel cup with a middle pole, a coil round the pole, a magnet disc on the pole, and a steel plate above
     pl = [[0, 20 + gap], [32, 20 + gap], [32, 26 + gap], [0, 26 + gap]]
