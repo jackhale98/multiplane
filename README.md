@@ -98,7 +98,9 @@ Choose *Alternating* under Magnetic field and give a frequency. Heat and forces 
 - Current crowds to the surface of solid bars and drives currents through metal nearby. Conductivity follows the temperature as parts warm up.
 - Results add the power each coil draws, its power factor and impedance, the average force and the highest in a swing, and field lines at any moment of the swing.
 
-Checked against closed-form answers for solid bars and bars in a field, and against runs that follow every swing: most agree within 0.3%, including magnets, steady coils, voltage-fed coils and laminated cores in saturation. A bar heating itself for two hours stays within 0.1% of the exact answer. In solid iron driven far into saturation the heat comes out about 10% low and forces about 3% low, because the field is taken as one smooth swing; the app says so when it applies.
+Checked against closed-form answers for solid bars and bars in a field, and against runs that follow every swing: most agree within 0.3%, including magnets, steady coils, voltage-fed coils and laminated cores in saturation. A bar heating itself for two hours stays within 0.1% of the exact answer.
+
+Solid steel that saturates needs more care: its currents come in bursts, and one smooth swing misses them. The heat would come out a tenth low in a thick bar and more than half too low in a thin tube. There, the solver follows a few real swings step by step and takes the heat and forces from those. That agrees with runs that follow every swing within 1% for thick bars and 2% for thin tubes. *Even wave* in Set up switches it off when speed matters more.
 
 ## Change over time
 

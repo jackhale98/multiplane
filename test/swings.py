@@ -8,7 +8,7 @@ from overtime import box, rod, bessel, coilset, furnace, SG, T_
 bad = 0; TESTS = {}; MU = 4e-7 * math.pi; RT = math.sqrt(2)
 def test(f): TESTS[f.__name__] = f; return f
 def go(segs, regs, bcs, probes, coils, f=50.0, mode="strain", h=5, thick=1000.0, physics={}, clock=None, mag={}, **k):
-    o = engine.solve(cases.job(segs, regs, bcs, probes, mode, thick, h, dict(magnetic=True, **physics), magnetics=dict(coils=coils, swing=dict(f=f), **mag), **(dict(time=clock) if clock else {}), **k)); M = o["meta"]; o["v"] = {q["id"]: q.get("value", q.get("error")) for q in M["probes"]}
+    o = engine.solve(cases.job(segs, regs, bcs, probes, mode, thick, h, dict(magnetic=True, **physics), magnetics={**dict(coils=coils, swing=dict(f=f)), **mag}, **(dict(time=clock) if clock else {}), **k)); M = o["meta"]; o["v"] = {q["id"]: q.get("value", q.get("error")) for q in M["probes"]}
     if clock: o["t"] = np.array(M["clock"]["times"]); o["s"] = {i: np.array([np.nan if q is None else q for q in s["v"]]) for i, s in M["series"].items()}
     return o
 def note(o): m = o["meta"]; return f"{m['dofsM']} unknowns, {m['steps'] if 'steps' in m else ''} {m['seconds']:.2f} s"
@@ -44,9 +44,25 @@ def both(segs, regs, pr, coils, mode="strain", h=5, thick=1000.0, end=.06, frame
 @test
 def steel():      # a bar in a coil: heat, current and force, for even and for saturating steel
     st = mat(sigma=6e6, mur=100.0); cu = mat(sigma=SG); pr = [P("Q", "region", "meddy", regions=["bar"]), P("Fy", "region", "mFy", regions=["bar"]), P("Fp", "region", "mFyp", regions=["bar"]), P("V", "region", "mvolt", regions=["coil"]), P("B", "point", "By", x=3.0, y=2.0), P("lk", "region", "mlink", regions=["coil"]), P("pw", "region", "mpow", regions=["coil"]), P("ql", "region", "mloss", regions=["coil"])]; s = box("a", 0, -15, 10, 15, 1, 0, 1.5) + box("b", 14, -20, 20, 4, 2, 0)
-    for name, x_, I, tol in (("even steel", {}, 20.0, 4e-3), ("saturating steel, weak field", dict(bh=BH), 2.0, 2e-2), ("saturating steel, strong field: the heat comes out a tenth low", dict(bh=BH), 40.0, 4e-2)):
+    for name, x_, I, tol in (("even steel", {}, 20.0, 4e-3), ("saturating steel, weak field", dict(bh=BH), 2.0, 1.5e-2), ("saturating steel, strong field", dict(bh=BH), 40.0, 1e-2)):
         a, b = both(s, [("bar", {**st, **x_}), ("coil", cu)], pr, [coilset(I=I)], "axi", 4, mag=dict(eddy=["bar"])); v = a["v"]; sw = a["meta"]["magnetic"]["swing"]
-        show(f"{name}, {I:g} A", [("heat in the bar, W", v["Q"], last(b, "Q")[0], tol if tol < 4e-2 else .12), ("mean force on the bar, N", v["Fy"], last(b, "Fy")[0], tol), ("largest force on the bar, N", v["Fp"], last(b, "Fy")[2], tol), ("voltage, rms", v["V"], last(b, "V")[1], tol), ("largest flux through the turns, Wb", v["lk"], abs(last(b, "lk")[2]), tol), ("power drawn against heat made, W", v["pw"], v["Q"] + v["ql"], 1e-5), ("   the same from the report", sw["drawn"], sw["lost"], 1e-5)], a); print("   swing by swing:", ot.note(b))
+        show(f"{name}, {I:g} A", [("heat in the bar, W", v["Q"], last(b, "Q")[0], tol), ("mean force on the bar, N", v["Fy"], last(b, "Fy")[0], tol), ("largest force on the bar, N", v["Fp"], last(b, "Fy")[2], tol), ("voltage, rms", v["V"], last(b, "V")[1], tol), ("largest flux through the turns, Wb", v["lk"], abs(last(b, "lk")[2]), tol), ("power drawn against heat made, W", v["pw"], v["Q"] + v["ql"], 1e-3), ("   the same from the report", sw["drawn"], sw["lost"], 1e-3)], a); print("   swing by swing:", ot.note(b))
+
+@test
+def thin():      # steel no thicker than half a skin, hard in saturation: one even wave gives less than half of the heat
+    st = mat(sigma=6e6, bh=BH); cu = mat(sigma=SG); s = box("a", 8, -20, 9.5, 20, 1, 0, 1.5) + box("b", 14, -20, 20, 20, 2, 0); pr = [P("Q", "region", "meddy", regions=["bar"]), P("Fx", "region", "mFy", regions=["coil"]), P("V", "region", "mvolt", regions=["coil"]), P("lk", "region", "mlink", regions=["coil"]), P("pw", "region", "mpow", regions=["coil"]), P("ql", "region", "mloss", regions=["coil"]), P("B", "point", "By", x=8.8, y=0.0)]
+    a, b = both(s, [("bar", st), ("coil", cu)], pr, [coilset(I=60.0)], "axi", 6, mag=dict(eddy=["bar"]), end=.03, frames=120); v = a["v"]; sw = a["meta"]["magnetic"]["swing"]; z = go(s, [("bar", st), ("coil", cu)], [], pr[:1], [coilset(I=60.0)], mode="axi", h=6, mag=dict(eddy=["bar"], swing=dict(f=50.0, real=False)))["v"]
+    show("thin steel tube in a coil, 60 A", [("heat in the tube, W", v["Q"], last(b, "Q")[0], 2.5e-2), ("   what one even wave makes of it, over that", z["Q"] / v["Q"], sw["real"]["even"], 2e-2), ("voltage, rms", v["V"], last(b, "V")[1], 1e-2), ("largest field in the tube, T", v["B"], abs(last(b, "B")[2]), 1e-2), ("largest flux through the turns, Wb", v["lk"], abs(last(b, "lk")[2]), 1e-2), ("power drawn against heat made, W", v["pw"], v["Q"] + v["ql"], 3e-3)], a); print("   swing by swing:", ot.note(b))
+
+@test
+def biased():      # solid steel that a steady coil and a magnet have half filled already, and one whose coil hangs on a voltage
+    st = mat(sigma=6e6, bh=BH); cu = mat(sigma=SG); s = box("a", 0, -15, 10, 15, 1, 0, 2) + box("b", 14, -20, 20, -2, 2, 0) + box("d", 14, 2, 20, 20, 3, 0); pr = [P("Q", "region", "meddy", regions=["bar"]), P("F", "region", "mFy", regions=["bar"]), P("Fp", "region", "mFyp", regions=["bar"]), P("V", "region", "mvolt", regions=["w"]), P("I", "region", "mcur", regions=["w"]), P("B", "point", "By", x=3.0, y=2.0)]; w = lambda i, r, **k: dict(id=i, parts=[dict(region=r, way=1)], N=300, fill=.6, **k)
+    a, b = both(s, [("bar", st), ("w", cu), ("d", cu)], pr, [w("c", "w", I=10.0), w("d", "d", I=15.0, steady=True)], "axi", 5, mag=dict(eddy=["bar"]), end=.1, frames=200); v = a["v"]; show("steel bar with a steady coil beside the alternating one", [("heat in the bar, W", v["Q"], last(b, "Q")[0], 2e-2), ("mean force on it, N", v["F"], last(b, "F")[0], 2e-2), ("   its largest", v["Fp"], last(b, "F")[2], 2e-2), ("voltage of the alternating coil, rms", v["V"], last(b, "V")[1], 1e-2), ("field deep in the bar, T: a run of 0.6 s ends at", v["B"], 1.0690, 1e-2)], a); print("   swing by swing:", ot.note(b))
+
+@test
+def fed():
+    st = mat(sigma=6e6, bh=BH); cu = mat(sigma=SG); s = box("a", 0, -15, 10, 15, 1, 0, 2) + box("b", 14, -20, 20, 4, 2, 0); pr = [P("Q", "region", "meddy", regions=["bar"]), P("F", "region", "mFy", regions=["bar"]), P("I", "region", "mcur", regions=["coil"]), P("ql", "region", "mloss", regions=["coil"]), P("pw", "region", "mpow", regions=["coil"])]
+    a, b = both(s, [("bar", st), ("coil", cu)], pr, [{q: k for q, k in coilset(I=1.0).items() if q != "I"} | dict(U=30.0)], "axi", 5, mag=dict(eddy=["bar"]), end=.12, frames=240); v = a["v"]; show("steel bar in a coil on 30 V", [("current, A rms", v["I"], last(b, "I")[1], 1e-2), ("heat in the bar, W", v["Q"], last(b, "Q")[0], 2e-2), ("mean force on it, N", v["F"], last(b, "F")[0], 2e-2), ("heat in the coil, W", v["ql"], last(b, "ql")[0], 2e-2), ("power drawn against heat made, W", v["pw"], v["Q"] + v["ql"], 3e-3)], a); print("   swing by swing:", ot.note(b))
 
 @test
 def volts():      # solid bars and wound coils on a voltage, a loose plate, two coils out of step

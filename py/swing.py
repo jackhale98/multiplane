@@ -9,6 +9,11 @@ there are magnets or steady currents as well: A(t) = A0 p0 + A1 p1 + A2 with p0 
 2 <pa pb> = 1 or 0 on average over a swing, so that every equation of the steady field carries over to each part. In iron H is not in
 proportion to B. There every part gets the share of H(B(t)) that swings along with it, summed over the angles of a swing. That is the
 first term of the harmonic series, the usual choice for machines and heating.
+
+In solid iron that saturates, one even wave is not enough: the field moves in as a steep front, and the currents come in bursts. The
+heat can then be anything from a tenth to more than half off. So from the even wave, a few real swings are followed step by step, and
+what they differ by is added to the heat, the forces and everything else. While a part warms up that is done again whenever the metal
+or the currents have changed a good deal; in between, the difference is taken to grow and shrink along with the even wave.
 """
 import math, json, time
 import numpy as np
@@ -19,6 +24,93 @@ from engine import EngineError, MM, uses, ev
 from magnetics import Field, Memory, ORDER, MU0, NU0, IRON
 
 ROOT = math.sqrt(2)
+
+
+class Real:
+    """The same field, followed step by step over a few real swings that start from the even wave. Steps are equal and of second order
+    (BDF2). The heat of a step can be read from the slope at its end or from the change across it. When currents come in bursts the
+    first is too high and the second too low by about as much, so their mean is used."""
+    STEPS, KEPT = 32, 16      # of every half swing
+    TOL = 1e-2, 5e-4      # when a step counts as solved: the largest change left in B and in flux
+    def __init__(self, F):
+        self.F, self.mem = F, F.mem; r = F.r; quick = r.clock and r.clock.tol >= 4e-3; self.STEPS, self.limit = (16, .12) if quick else (32, .05); v, self.c, self.rp = (np.asarray(q) for q in F.Kf.mat.CSR()); self.S = engine.DirectSolver(F.idx, F.xy); p = np.array([v.point[0] for v in r.mesh.vertices]); on = np.array(list(F.V.GetDofs(r.mats(F.active))), bool)[:len(p)]
+        self.flux = np.zeros(F.V.ndof); self.flux[:len(p)] = np.minimum(1, p / p[on].max()) ** 2 if r.axi else 1.0; self.free = np.zeros(F.V.ndof, bool); self.free[F.idx] = True; self.steps = self.rounds = self.made = 0; self.iron = np.concatenate([s[0] for s in F.spots]); w = GridFunction(F.pt[0].space); w.Interpolate(r.w * specialcf.mesh_size ** 2, definedon=F.where); w = w.vec.FV().NumPy()[self.iron]; area = float(Integrate(r.w * dx(definedon=F.where), r.mesh)); self.share = np.sqrt(NU0 * area * w / w.sum())      # sizes are read off as flux. Close to the axis of a round part the unknown is large where next to no flux passes
+    height = property(lambda self: len(self.rp) - 1)
+    def CSR(self): return self.v, self.c, self.rp
+
+    def factor(self, h):
+        F, m = self.F, self.mem; t = time.time()
+        for p, q in zip(F.pt, self.D): p.vec.FV().NumPy()[:] = q
+        F.slope.Assemble(); self.v = np.asarray(F.slope.mat.CSR()[0]) + F.kv + F.mv / h; F.r.tick("assemble", t); t = time.time(); self.made += 1
+        if m.ranks: k = self.S.solve(self, m.ranks[0][0]); self.Z = np.array([k] + [self.S.again(z) for z, _ in m.ranks[1:]]); self.zz = np.array([z[F.idx] for z, _ in m.ranks]); self.cap = np.linalg.inv(np.diag([h / c for _, c in m.ranks]) + self.zz @ self.Z.T)
+        else: self.S.solve(self, np.ones(F.V.ndof))
+        F.r.tick("linear solve", t)
+
+    def slopes(self):
+        self.D = np.empty((3, self.F.np))
+        for at, Bn, Hn, _ in self.F.spots: b = self.b[:, at]; v, up = Swing.curve(np.sqrt((b * b).sum(0)), Bn, Hn); self.D[:, at] = v + up * b[0] ** 2, up * b[0] * b[1], v + up * b[1] ** 2
+    def bent(self, b): d = b - self.b; D = self.D; return np.array([D[0] * d[0] + D[1] * d[1], D[1] * d[0] + D[2] * d[1]]) + self.h
+    def place(self, b, h):
+        """As in Swing: where B went too far, take the B that fits the H instead."""
+        self.b, self.h = b.copy(), np.empty_like(b)
+        for at, Bn, Hn, _ in self.F.spots: p = b[:, at]; q = np.sqrt((p * p).sum(0)) + 1e-300; z = np.clip(np.interp((h[:, at] * p).sum(0) / q, Hn, Bn) / q, 0, 1); p = z * p; self.b[:, at] = p; self.h[:, at] = Swing.curve(z * q, Bn, Hn)[0] * p
+
+    def step(self, before, h, th, guess):
+        """One implicit step: the field at this angle that balances the sources and what the metal holds back."""
+        F, m = self.F, self.mem; V = F.V_ @ F.phi(th); k = len(F.coils); o = V[k:]; up = m.lift(o); f = (m.base if F.m == 3 else 0) + sum((v / m.R[c["id"]] if c.get("U") is not None else v) * z for v, c, z in zip(V, F.coils, m.feeds)) + (o[0] * m.winds[0] + o[1] * m.winds[1] if F.winds else 0); self.steps += 1
+        for i in (0, 1): F.O[0][i].Set(float(o[i]))
+        x_ = guess - up; x_[~self.free] = 0; b = F.inside([x_])[0]
+        if self.b is None: self.b = b; self.h = np.empty_like(b); self.place(b, np.array([np.full(F.np, 1e30)] * 2) * np.sign(b))
+        else: self.place(b, self.bent(b))
+        new = True; last = 1e300; ease = 1.0; far = lambda q: math.sqrt(float((q * q).sum()))
+        for it in range(60):
+            if new: self.slopes()
+            if new or not self.mine(): self.factor(h)
+            g = F.times(F.Kf.mat, x_) - f + F.pushes(self.bent(b)) + m.mass(x_ + up - before) / h
+            if F.winds: g -= o[0] * F.gusts[0] + o[1] * F.gusts[1]
+            t = time.time(); d = self.S.again(g); d = d - (self.cap @ (self.zz @ d)) @ self.Z if m.ranks else d; F.r.tick("linear solve", t); x_[F.idx] -= d; b = F.inside([x_])[0]; w = self.bent(b); self.rounds += 1
+            if not np.isfinite(w).all(): break
+            old = self.h; self.place(b, w if ease == 1 else old + ease * (w - old)); e = far(b - self.b) / max(far(b), 1e-300); move = float(np.abs(d * self.flux[F.idx]).max()) / self.size
+            if e < self.TOL[0] and move < self.TOL[1]: self.sum = self.sum + self.D; self.many += 1; return x_ + up
+            now = max(e, move); new = now > .2 * last; last = now
+            if it > 15 and it % 6 == 0: ease = max(.3, .7 * ease)
+        raise EngineError("diverged", "The real swings of the field could not be followed. In Set up, choose even waves for saturated steel.")
+    def mine(self): return hasattr(self.S, "redo") if self.S.slow else engine.DirectSolver.last is self.S
+
+    def leap(self, d):
+        """A steady field takes many swings to soak into solid iron. From what one swing moved it: how far it still has to go."""
+        F = self.F; hold = self.D; self.D = self.sum / self.many; self.factor(1e30); q = self.S.again(self.mem.mass(d)) * F.om / 2 / math.pi; self.D = hold; o = np.zeros(len(d)); o[F.idx] = q; return o
+
+    def half(self, y, y0, th):
+        """Half a swing on from y, with y0 a step before it: the fields, their rates, the currents, and the mean heat, current and voltage squared."""
+        F, m, n = self.F, self.mem, self.STEPS; h = math.pi / F.om / n; Z, K, A = [y], [], []; heat = np.zeros(m.L.ndof); k = len(F.coils); sq = np.zeros(k); vq = sq.copy(); R = np.array([m.R[c["id"]] for c in F.coils]); W = np.array(m.W).reshape(k, -1); past = None; fed = np.array([c.get("U") is not None for c in F.coils], bool)
+        for i in range(n):
+            a_ = th + (i + 1) * math.pi / n; u = self.step((4 * y - y0) / 3, 2 * h / 3, a_, 2 * y - y0); a, b = (3 * u - 4 * y + y0) / (2 * h), (u - y) / h; V = F.V_[:k] @ F.phi(a_); I = np.where(fed, (V - W @ a) / np.where(fed, R, 1), V); past = I if past is None else past; mid = (I + past) / 2; F.r.steps += 1
+            for q, c in ((a, I), (b, mid)): m.show(q, c); m.Q.Set(m.qq); heat += m.Q.vec.FV().NumPy() / (2 * n); vq += (R * c + W @ q) ** 2 / (2 * n)
+            sq += I * I / n; y0, y, past = y, u, I; Z.append(u); K.append(a); A.append(I)
+        return dict(Z=Z, K=K, A=A, heat=heat, sq=sq, vq=vq), y, y0
+
+    def follow(self, X, V):
+        """From the even wave X to swings that repeat. Returns their parts: the even ones first, then whatever else the swings are made of."""
+        F, m, N, n = self.F, self.mem, self.KEPT, self.STEPS; q = n // N; two = F.m == 3; o = V[len(F.coils):]; Y = F.lift(X, o); size = self.size = float((np.sqrt((Y * Y).sum(0)) * self.flux).max()); parts = []; self.b = None; warm = F.tuned is not None; self.sum = 0; self.many = 0
+        if warm: P = F.rows if q == 1 else F.fine(True); Y = F.lift(F.now_, F.out_); y, y0 = (P[0] @ Y, P[-1] @ Y) if two else (-P[0] @ Y, P[-1] @ Y)      # on from the last ones, as they are now
+        else: y, y0 = F.phi(math.pi) @ Y, F.phi(math.pi - math.pi / n) @ Y
+        at = 0 if warm and two else 1; need = 2 + two - warm; mended = False      # at: how many half swings past angle nought
+        for go in range(1, 13):
+            F.log(f"following real swings, half {go}"); H, y, y0 = self.half(y, y0, math.pi * (at % 2)); at += 1; parts = [*parts, H][-2:]
+            if go < need or two and (go - need) % 2: continue
+            first = parts[0]["Z"] if two else H["Z"]; off = self.leap(y - first[0]) if two else y + first[0]; self.gap = float((np.abs(off) * self.flux).max()) / size      # half a swing on, everything has to be the other way round
+            if self.gap < self.limit * (.4 if two else 1): break
+            if two: y, y0 = y + off, y0 + off
+            if not two and not mended: y, y0 = (y - first[0]) / 2, (y0 - (parts[0]["Z"][-2] if len(parts) > 1 else first[0] - (first[1] - first[0]))) / 2; self.b = None      # what dies out slowly is halved each time by taking the middle
+            mended = not mended
+        use = parts if two else [H]; n = N * len(use); flip = 1 if two or at % 2 else -1; k = 2 / n; ang = np.arange(1, n + 1) * math.pi / N; P = np.array([F.phi(a) for a in ang]); pick = lambda s, f: np.array([v for H in use for v in f(H[s])[q - 1::q]]) * flip
+        Z, dZ, amps = pick("Z", lambda z: z[1:]), pick("K", lambda z: z), pick("A", lambda z: z)
+        for i, a in enumerate(ang): Z[i] -= m.lift(o @ F.phi(a))
+        rest = Z - P @ (k * P.T @ Z); [q.Set(0.0) for l in F.O for q in l]; b = np.concatenate([F.inside(rest[i:i + F.M]) for i in range(0, n, F.M)])[..., self.iron] * self.share; b = b.reshape(n, -1); G = b @ b.T + rest @ np.array([F.times(F.Kf.mat, z) for z in rest]).T      # weighed by the field they carry
+        e, U = np.linalg.eigh((G + G.T) / 2); e, U = e[::-1][:F.more], U[:, ::-1][:, :F.more]; on = e > 1e-9 * max(float(e[0]), 1e-300); P = np.hstack([P, U * on * math.sqrt(n / 2)]); mean = lambda s: sum(H[s] for H in use) / len(use)
+        X = k * P.T @ Z; rate = k * P.T @ dZ; Y = X[:2] + np.array([m.lift(o[:, a]) for a in (0, 1)]); rate[0], rate[1] = -F.om * Y[1], F.om * Y[0]      # exact for whatever repeats
+        return dict(X=X, rate=rate, I=(k * P.T @ amps.reshape(n, -1)).T, heat=mean("heat"), sq=mean("sq"), volts=mean("vq"), rows=np.vstack([P[-1:] * (1 if two else -1), P[:-1]]))      # from angle nought
 
 
 class Block:
@@ -41,7 +133,8 @@ class Swing(Field):
         self.tref = float(run.job.get("Tref", 20)); self.still = None
         if run.on["heat"]: self.warm = GridFunction(H1(run.mesh, order=2, **run.part)); self.warm.vec[:] = self.tref
         super().__init__(run); r = run; steady = lambda c: bool(c.get("steady")); self.m = 3 if self.pm or any(steady(c) for c in self.coils) else 2; self.n = 16 if self.m == 3 else 8 if self.iron else 4      # angles of a swing. Without a steady part the second half mirrors the first
-        self.th = np.arange(self.n) * (2 if self.m == 3 else 1) * math.pi / self.n; self.k = None; self.P = np.array([self.phi(t) for t in self.th])
+        self.hard = self.ac.get("real", True) is not False and any(d in self.eddy for d in self.iron if d not in self.pm); self.more = (4 if run.clock else 6) if self.hard else 0; self.M = self.m + self.more; self.tunes = []; self.tuned = None; self.real = None
+        self.th = np.arange(self.n) * (2 if self.m == 3 else 1) * math.pi / self.n; self.k = None; self.P = np.array([self.phi(t) for t in self.th]); self.rows = np.hstack([self.P, np.zeros((self.n, self.more))])
         self.hands = []      # how each coil's value splits into parts
         for c in self.coils: p = math.radians(float(c.get("phase") or 0)); self.hands.append(np.array([0, 0, ROOT]) if steady(c) else ROOT * np.array([math.cos(p), math.sin(p), 0]))
         self.hands = np.array(self.hands).reshape(-1, 3)[:, :self.m]; self.gale = ROOT * np.eye(3)[0][:self.m]      # the field from outside swings with the clock
@@ -57,26 +150,77 @@ class Swing(Field):
         """Set up the equations and solve the field for the starting temperature."""
         if hasattr(self, "V"): return
         r = self.r; mesh, m = r.mesh, self.m; self.log = r.log; self.prepare(); V = self.V; self.mem = Memory(self); n = V.ndof; self.nv = mesh.nv; t = time.time()
-        self.C = [GridFunction(V) for _ in range(m)]; self.Y = [GridFunction(V) for _ in range(m)]; self.E = [[Parameter(0.0) for _ in self.mem.bits] for _ in range(m)]; self.Jc = [self.mem.density(y_, e) for y_, e in zip(self.Y, self.E)]; self.O = [[Parameter(0.0), Parameter(0.0)] for _ in range(m)]
-        self.squares = {c["id"]: Parameter(0.0) for c in self.coils}; self.I = np.zeros((len(self.coils), m)); self.out_ = np.zeros((2, m)); self.X = np.zeros((m, n))
-        if self.mem.heat: self.g = GridFunction(self.mem.L); self.gg = mesh.MaterialCF({d: .5 * sum(j[d] * j[d] for j in self.Jc) for d in self.eddy}, default=0)
-        idx = self.S.idx; self.block = Block(self.Kf.mat, m); self.big = engine.DirectSolver(np.concatenate([idx + a * n for a in range(m)]), np.vstack([self.S.xy] * m)); self.S = self.big; self.idx = idx; self.kv = np.asarray(self.Kf.mat.CSR()[0]); self.mv = np.asarray(self.mem.M.mat.CSR()[0]); self.t1, self.t2 = self.Kf.mat.CreateColVector(), self.Kf.mat.CreateColVector(); r.meta["dofsM"] = int(m * len(idx))
+        M = self.M; self.C = [GridFunction(V) for _ in range(M)]; self.Y = [GridFunction(V) for _ in range(M)]; self.E = [[Parameter(0.0) for _ in self.mem.bits] for _ in range(M)]; self.Jc = [self.mem.density(y_, e) for y_, e in zip(self.Y, self.E)]; self.O = [[Parameter(0.0), Parameter(0.0)] for _ in range(M)]
+        self.squares = {c["id"]: Parameter(0.0) for c in self.coils}; self.I = np.zeros((len(self.coils), M)); self.out_ = np.zeros((2, M)); self.X = np.zeros((m, n))
+        if self.mem.heat: self.g = GridFunction(self.mem.L); self.gg = mesh.MaterialCF({d: .5 * sum(j[d] * j[d] for j in self.Jc[:m]) for d in self.eddy}, default=0); self.mem.qq = mesh.MaterialCF({d: j * j for d, j in self.mem.Je.items()}, default=0) if self.hard else self.mem.qq; self.gw = self.g * r.w * dx(definedon=r.mats(self.eddy))
+        idx = self.S.idx; self.block = Block(self.Kf.mat, m); self.xy = self.S.xy; self.big = engine.DirectSolver(np.concatenate([idx + a * n for a in range(m)]), np.vstack([self.S.xy] * m)); self.S = self.big; self.idx = idx; self.kv = np.asarray(self.Kf.mat.CSR()[0]); self.mv = np.asarray(self.mem.M.mat.CSR()[0]); self.t1, self.t2 = self.Kf.mat.CreateColVector(), self.Kf.mat.CreateColVector(); r.meta["dofsM"] = int(m * len(idx))
         self.touched = [q for q in (["sigma"] if self.eddy or any(c.get("U") is not None for c in self.coils) else []) + ["mur"] if self.warm is not None and any(uses(r.dom[d]["mat"].get(q), "T") for d in r.dom)]
         self.mark = GridFunction(L2(mesh, order=0, dim=max(1, len(self.touched)))); self.markcf = CF(tuple(r.prop(q, self.warm, 1.0) for q in self.touched)) if self.touched else None; self.seen = None
         if self.curves:
             b = lambda a: self.curl(self.C[a]) + (CF(tuple(self.O[a])) if not r.axi else CF((0, self.O[a][1]))); u, v = V.TnT(); D = self.where = r.mats(list(self.curves)); Q = IntegrationRuleSpace(mesh, order=IRON // 2, definedon=D); q = dx(definedon=D, intrules=Q.GetIntegrationRules()); self.q = q; w = r.w
-            self.bi = [b(a) for a in range(m)]; self.pt = [GridFunction(Q) for _ in range(3)]; p = self.pt; B = self.curl; self.push = LinearForm(V); self.push += (p[0] * B(v)[0] + p[1] * B(v)[1]) * w * q; self.slope = BilinearForm(V); self.slope += 0 * u * v * dx(intrules={TRIG: IntegrationRule([(1 / 3, 1 / 3)], [.5])}); self.slope += ((p[0] * B(u)[0] + p[1] * B(u)[1]) * B(v)[0] + (p[1] * B(u)[0] + p[2] * B(u)[1]) * B(v)[1]) * w * q
+            self.bi = [b(a) for a in range(M)]; self.pt = [GridFunction(Q) for _ in range(3)]; p = self.pt; B = self.curl; self.push = LinearForm(V); self.push += (p[0] * B(v)[0] + p[1] * B(v)[1]) * w * q; self.slope = BilinearForm(V); self.slope += 0 * u * v * dx(intrules={TRIG: IntegrationRule([(1 / 3, 1 / 3)], [.5])}); self.slope += ((p[0] * B(u)[0] + p[1] * B(u)[1]) * B(v)[0] + (p[1] * B(u)[0] + p[2] * B(u)[1]) * B(v)[1]) * w * q
             self.spots = []
             for d in self.curves: Bn, Hn, _ = magnetics.curve(r.dom[d]["mat"]["bh"]); W = np.r_[0, np.cumsum(np.diff(Bn) * (Hn[1:] + Hn[:-1]) / 2)]; self.spots.append((np.flatnonzero(np.array(list(Q.GetDofs(r.mats([d]))), bool)), Bn, Hn, W))
             self.np = Q.ndof; self.D = None; self.gusts = [LinearForm(NU0 * InnerProduct(CF(o), self.curl(v)) * w * q).Assemble().vec.FV().NumPy().copy() for o in ((1, 0), (0, 1))] if self.winds else None
-        self.groups = self.sorts(); r.tick("setup", t); self.fresh = False; self.off = 1.0; self.solved = None; self.meet(True); self.fields()
+        self.groups = self.sorts(); r.tick("setup", t); self.fresh = False; self.off = 1.0; self.solved = None; self.meet(True); self.check(); self.fields()
+
+    # -------------------------------------------------------------- real swings
+    def uneven(self):
+        """How far H is from an even wave in the solid iron, as a share of its square."""
+        a = b = 0.0
+        for (at, Bn, Hn, _), d in zip(self.spots, self.curves):
+            if d not in self.eddy: continue
+            h = self.hs[..., at]; B = (self.P @ self.bs[..., at].reshape(self.m, -1)).reshape(self.n, 2, -1); q = np.sqrt((B * B).sum(1)); H = np.interp(q, Bn, Hn); full = float((H * H).mean(0).sum()); a += full - .5 * float((h * h).sum()); b += full
+        return a / b if b else 0.0
+
+    def apart(self, q):
+        """How far the metal and the currents have moved since these real swings were followed."""
+        d = float((np.abs(self.V_ - q["V"]) * self.weights[:, None]).max(initial=0)) / ROOT
+        if self.touched: a, b = self.now, q["marks"]; on = (a != 0) & (b != 0); d = max(d, float(np.abs(np.log(np.abs(a[on] / b[on]))).max(initial=0)))
+        return d
+
+    def near_(self): c = self.clock; o = [q for q in self.tunes if not c or q["t"] <= c.now * (1 + 1e-9) + 1e-300]; return min(o, key=self.apart) if o else None
+
+    def check(self):
+        """Follow real swings where the even wave is not enough and none like these have been followed yet."""
+        if not self.hard or not self.V_.any(): return
+        self.measure(self.V_); q = self.near_()
+        if q is not None and self.apart(q) <= (.5 if self.clock else .1): return
+        if self.uneven() < 2e-3: return
+        X, rate, I = self.one; self.real = self.real or Real(self)
+        z = self.real.follow(X, self.V_); m = self.m; self.lay(X, rate, I, self.V_[len(self.coils):]); self.g.Set(self.gg); g1 = self.g.vec.FV().NumPy().copy(); all_ = self.total(); wide = lambda a: np.vstack([a, np.zeros((self.more, *a.shape[1:]))]); U = np.array([self.mem.R[c["id"]] * i + z["rate"] @ w for c, i, w in zip(self.coils, z["I"], self.mem.W)]).reshape(len(self.coils), -1)
+        self.tunes.append(dict(t=self.clock.now if self.clock else 0.0, V=self.V_.copy(), marks=self.now.copy() if self.touched else None, rows=z["rows"], X=z["X"] - wide(X), rate=z["rate"] - wide(rate), I=z["I"] - wide(I.T).T, heat=z["heat"] - g1, all=all_, size=self.measure(self.V_), even=self.shed(g1) / max(self.shed(z["heat"]), 1e-300), sq=z["sq"] - .5 * (z["I"] ** 2).sum(1), volts=z["volts"] - .5 * (U ** 2).sum(1)))
+        self.put(X, self.V_)
+
+    def shed(self, v):      # the heat in the solid iron
+        g = self.g.vec.FV().NumPy(); hold = g.copy(); g[:] = v; o = sum(float(Integrate(self.g / self.mem.sig[d] * self.r.w * dx(definedon=self.r.mats([d])), self.r.mesh)) for d in self.curves if d in self.eddy); g[:] = hold; return o
+    def total(self): return float(Integrate(self.gw, self.r.mesh))      # what goes with the heat in all solid parts together
+
+    def tune(self, X, rate, I, V):
+        """What the real swings differ by, added to the even wave."""
+        q = self.near_(); self.tuned = q; n = len(self.coils); o = np.hstack([V[n:], np.zeros((2, self.more))]); self.odd = np.zeros((2, n))
+        if q is None: self.rows = np.hstack([self.P, np.zeros((self.n, self.more))]); wide = lambda a: np.vstack([a, np.zeros((self.more, a.shape[1]))]); return wide(X), wide(rate), wide(I.T).T, o
+        s = math.sqrt(self.measure(V) / q["size"]); all_ = self.total(); self.rows = q["rows"]; self.g.vec.FV().NumPy()[:] += (all_ / q["all"] if q["all"] else 0.0) * q["heat"]; X_, r_, I_ = s * q["X"], s * q["rate"], s * q["I"]; m = self.m; X_[:m] += X; r_[:m] += rate; I_[:, :m] += I; self.odd = s * s * np.array([q["sq"], q["volts"]]); return X_, r_, I_, o
+
+    def fine(self, all_=False):
+        """What the parts are at twice as many angles as were kept. In between: a cubic through the four around it, which doesn't ring where the swings have corners."""
+        P = self.rows; n = len(P)
+        if self.clock and not all_: return P
+        s = 1 if self.m == 3 else -1; get = lambda k: P[k % n] * (1 if 0 <= k < n else s); o = np.empty((2 * n, P.shape[1])); o[::2] = P
+        for i in range(n): o[2 * i + 1] = (9 * (P[i] + get(i + 1)) - get(i - 1) - get(i + 2)) / 16
+        return o
+
+    @staticmethod
+    def most(o):
+        while len(o) > 1: o = [IfPos(p - q, p, q) for p, q in zip(o[::2], o[1::2])] + o[len(o) & ~1:]      # in pairs: in one long row, every step would work out all those before it twice
+        return o[0]
 
     # -------------------------------------------------------------- iron
     def inside(self, X):
         """The parts of B in every point inside the iron."""
-        for a in range(self.m): self.C[a].vec.FV().NumPy()[:] = X[a]
-        b = np.empty((self.m, 2, self.np)); g = self.pt[0]
-        for a in range(self.m):
+        for q, v in zip(self.C, X): q.vec.FV().NumPy()[:] = v
+        b = np.empty((len(X), 2, self.np)); g = self.pt[0]
+        for a in range(len(X)):
             for i in (0, 1): g.Interpolate(self.bi[a][i], definedon=self.where); b[a, i] = g.vec.FV().NumPy()
         return b
 
@@ -114,9 +258,9 @@ class Swing(Field):
 
     def inner(self):
         """The mean stress and energy at every point inside the iron."""
-        o = {k: np.zeros(self.np) for k in ("xx", "yy", "xy", "w")}
+        o = {k: np.zeros(self.np) for k in ("xx", "yy", "xy", "w")}; P, bs = (self.rows, self.inside(self.now_)) if self.tuned else (self.P, self.bs)
         for at, Bn, Hn, Wn in self.spots:
-            B = np.einsum("ka,aip->kip", self.P, self.bs[..., at]); q = np.sqrt((B * B).sum(1)); H = self.curve(q, Bn, Hn)[0][:, None] * B; j = np.clip(np.searchsorted(Bn, q, "right") - 1, 0, len(Bn) - 2)
+            B = (P @ bs[..., at].reshape(P.shape[1], -1)).reshape(len(P), 2, -1); q = np.sqrt((B * B).sum(1)); H = self.curve(q, Bn, Hn)[0][:, None] * B; j = np.clip(np.searchsorted(Bn, q, "right") - 1, 0, len(Bn) - 2)
             for n, z in (("xx", H[:, 0] * B[:, 0]), ("yy", H[:, 1] * B[:, 1]), ("xy", H[:, 0] * B[:, 1]), ("w", Wn[j] + (q - Bn[j]) * (np.sqrt((H * H).sum(1)) + Hn[j]) / 2)): o[n][at] = z.mean(0)
         return o
 
@@ -194,6 +338,7 @@ class Swing(Field):
         else: new = not self.mine() or self.off > .06
         goal = 1e-4 if self.clock else 1e-6; last = 1e300; best = 1e300; ease = 1.0; far = lambda q: math.sqrt(float((q * q).sum()))
         for it in range(80):
+            if it > 11 and last > .02: return self.careful(X, V, f, goal)
             if new: self.slopes()
             if new or not self.mine(): self.factor()
             Y = X - self.invert(self.residual(X, V, f)); b = self.inside(Y); h = self.hs + self.bent(b - self.bs)
@@ -204,6 +349,28 @@ class Swing(Field):
             new = max(e, .1 * move) > .15 * last or cold and it < 2; last = max(e, .1 * move)
             if it > 15 and it % 6 == 0: ease = max(.3, .7 * ease) if last > .5 * best else ease; best = min(best, last)
         raise EngineError("diverged", "The magnetic field did not settle. Check the magnetisation curve of the iron.")
+
+    def careful(self, X, V, f, goal):
+        """Slower but sure: every step has to bring the equations closer to balance. For iron that a steady field has filled on one side."""
+        size = lambda q: float(np.abs(q).max())
+        def look(X):
+            self.bs = b = self.inside(X); self.hs = h = np.empty_like(b)
+            for k, s in enumerate(self.spots): h[..., s[0]] = self.answer(k, b[..., s[0]])
+            return self.residual(X, V, f)
+        g = look(X)
+        for it in range(120):
+            self.slopes(); self.factor(); d = self.invert(g); W = self.weights_(); norm = lambda q: float((q.ravel()[self.big.idx] ** 2 * W).sum()); now = norm(g); s = 1.0
+            while True:
+                Y = X - s * d; q = look(Y); then = norm(q)
+                if then <= (1 - .2 * s) * now or s < 1e-3: break
+                s *= .5
+            X, g = Y, q; e = s * size(d) / max(size(X), 1e-300); self.log(f"magnetic field, careful step {it + 1}: change {e:.1e}") if not self.clock else None
+            if e < 10 * goal and s == 1: return X
+        raise EngineError("diverged", "The magnetic field did not settle. Check the magnetisation curve of the iron.")
+
+    def weights_(self):      # what one unit of each unknown weighs in the equations
+        if not hasattr(self, "diag"): v, c, r = self.block.CSR(); self.diag = np.flatnonzero(np.asarray(c) == np.repeat(np.arange(len(r) - 1), np.diff(r)))
+        d = np.abs(self.block.v[self.diag])[self.big.idx]; return 1 / np.maximum(d, 1e-12 * d.max())
 
     # -------------------------------------------------------------- keeping up with time and temperature
     def heed(self):
@@ -258,27 +425,33 @@ class Swing(Field):
         if not hasattr(self, "weights"): self.weights = np.array([1 / t if t else 0.0 for t in map(self.top, self.given)])
         return float(((V * self.weights[:, None]) ** 2).sum()) if self.m == 2 else 1.0
 
-    def put(self, X, V):
-        """Lay this field and its currents out for the results."""
-        me, k = self.mem, len(self.coils); o = V[k:]; self.keep = getattr(self, "keep", {}); Y = self.lift(X, o); rate = np.zeros_like(X); rate[0] = -self.om * Y[1]; rate[1] = self.om * Y[0]; self.now_ = X; self.out_ = o
-        for i, c in enumerate(self.coils): self.I[i] = [(V[i, a] - float(me.W[i] @ rate[a])) / me.R[c["id"]] if c.get("U") is not None else V[i, a] for a in range(self.m)]
-        for a in range(self.m):
+    def lay(self, X, rate, I, o):
+        """Give these parts to everything that reads the field and its currents."""
+        me = self.mem
+        for a in range(len(X)):
             self.C[a].vec.FV().NumPy()[:] = X[a]; self.Y[a].vec.FV().NumPy()[:] = rate[a]
             for i in (0, 1): self.O[a][i].Set(float(o[i, a]))
-            for q, e in zip(me.bits, self.E[a]): e.Set(-(float(q["m"] @ rate[a]) + (me.k * q["own"][1] * self.I[q["own"][0]][a] if q["own"] else 0)) / q["s"])
-        self.rate = rate; [q.Set(float(v)) for l, k_ in zip(getattr(self, "Ip", []), self.I) for q, v in zip(l, k_)]
-        for i, c in enumerate(self.coils): self.squares[c["id"]].Set(.5 * float(self.I[i] @ self.I[i]))
-        if me.heat: self.g.Set(self.gg)
-        self.k = None; self._fs = {}; self.fade(); self.__dict__.pop("mean", None); self.__dict__.pop("_m", None); self.at(0.0)
+            for q, e in zip(me.bits, self.E[a]): e.Set(-(float(q["m"] @ rate[a]) + (me.k * q["own"][1] * I[q["own"][0]][a] if q["own"] else 0)) / q["s"])
 
-    def solve(self): self.begin(); self.heed(); self.meet(True)
+    def put(self, X, V):
+        """Lay this field and its currents out for the results."""
+        me, k = self.mem, len(self.coils); o = V[k:]; self.keep = getattr(self, "keep", {}); Y = self.lift(X, o); rate = np.zeros_like(X); rate[0] = -self.om * Y[1]; rate[1] = self.om * Y[0]; self.V_ = V.copy(); m = self.m
+        I = np.array([[(V[i, a] - float(me.W[i] @ rate[a])) / me.R[c["id"]] if c.get("U") is not None else V[i, a] for a in range(m)] for i, c in enumerate(self.coils)]).reshape(k, m); self.one = (X.copy(), rate, I)
+        if me.heat: self.lay(X, rate, I, o); self.g.Set(self.gg)
+        self.odd = np.zeros((2, k))
+        if self.hard: self.measure(V); X, rate, I, o = self.tune(X, rate, I, V)
+        self.now_, self.out_, self.rate, self.I = X, o, rate, I; self.lay(X, rate, I, o); [q.Set(float(v)) for l, k_ in zip(getattr(self, "Ip", []), self.I) for q, v in zip(l, k_)]
+        for i, c in enumerate(self.coils): self.squares[c["id"]].Set(.5 * float(I[i] @ I[i]) + float(self.odd[0, i]))
+        self.k = None; self._fs = {}; self.fade(); self.__dict__.pop("mean", None); self.__dict__.pop("_m", None); self.at()
+
+    def solve(self): self.begin(); self.heed(); self.meet(True); self.check() if not self.clock else None
 
     def follow(self):
         """After a heat solve: whether the field had to change with the temperatures. Not much more than a dozen rounds are ever needed."""
         if not self.touched: return False
         old = self.warm.vec.FV().NumPy().copy(); self.heed(); new = self.warm.vec.FV().NumPy(); d = float(np.abs(new - old).max()); 
         if d <= max(1e-4 * float(np.abs(new - self.tref).max()), 2e-3): return False
-        self.meet(True); return True
+        self.meet(True); self.check(); return True
 
     def heat(self):
         out = []; dom = self.r.dom
@@ -289,31 +462,32 @@ class Swing(Field):
         return out + ([dict(region=d, Q=["/", ["par", self.g], dom[d]["mat"]["sigma"]], eddy=True) for d in self.eddy] if self.mem.heat else [])
 
     # -------------------------------------------------------------- one moment of a swing
-    def at(self, th):
-        """Everything the steady field knows how to work out, at this angle of the swing."""
-        p = self.phi(th); self.A.vec.FV().NumPy()[:] = p @ self.now_; self.feed(self.I @ p, self.out_ @ p); self.mem.show(p @ self.rate, self.I @ p)
+    def at(self, i=0):
+        """Everything the steady field knows how to work out, at one of the angles of a swing."""
+        p = self.rows[i]; self.A.vec.FV().NumPy()[:] = p @ self.now_; self.feed(self.I @ p, self.out_ @ p); self.mem.show(p @ self.rate, self.I @ p)
     def moments(self, fn):
         """What a function of the momentary field gives at every angle of a swing."""
         out = []
-        for i, t in enumerate(self.th):
-            self.at(t); self.k = i; self.__dict__.pop("_f", None)
+        for i in range(len(self.rows)):
+            self.at(i); self.k = i; self.__dict__.pop("_f", None)
             if i in self._fs: self._f = self._fs[i]
             out.append(fn())
             if hasattr(self, "_f"): self._fs[i] = self._f
-        self.k = None; self.__dict__.pop("_f", None); self.at(0.0); return np.array(out)
+        self.k = None; self.__dict__.pop("_f", None); self.at(); return np.array(out)
 
-    @staticmethod
-    def peak(q):
+    def peak(self, q):
         """The value furthest from zero that a quantity reaches between the angles it is known at."""
+        if self.tuned:      # real swings have corners: a parabola through the largest and the two beside it
+            q = q.reshape(len(q), -1); i = np.abs(q).argmax(0); a, b, c = (np.take_along_axis(q, ((i + k) % len(q))[None], 0)[0] for k in (-1, 0, 1)); w = a - 2 * b + c; return b - np.where(w * b < 0, (c - a) ** 2 / (8 * np.where(w == 0, 1, w)), 0)
         n = len(q); a = np.arange(n) * 2 * math.pi / n; z = np.linspace(0, 2 * math.pi, 145)[:-1]; I = sum((1.0 if 2 * h in (0, n) else 2.0) * np.cos(h * (z[:, None] - a)) for h in range(n // 2 + 1)) / n
         g = I @ q; i = np.abs(g).argmax(0); return np.take_along_axis(g, i[None], 0)[0]
 
     # -------------------------------------------------------------- results over a whole swing
     def fields(self):
-        super().fields(); r, mesh, m = self.r, self.r.mesh, self.m; w = self.w; self.Bc = [self.curl(q) + (CF(tuple(o)) if not r.axi else CF((0, o[1]))) for q, o in zip(self.C, self.O)]
+        super().fields(); r, mesh, m = self.r, self.r.mesh, self.M; w = self.w; flat = lambda a: a == 2 and self.m == 3; self.Bc = [self.curl(q) + (CF(tuple(o)) if not r.axi else CF((0, o[1]))) for q, o in zip(self.C, self.O)]
         self.Jall_ = [mesh.MaterialCF({**{d: self.wound[d] * self.amp_(i, a) for i, c in enumerate(self.coils) for d in [p["region"] for p in c["parts"]] if d not in self.eddy}, **self.Jc[a]}, default=0) for a in range(m)]
-        self.Hc = [self.nu * (b - (ROOT * self.Br if a == 2 else CF((0, 0)))) for a, b in enumerate(self.Bc)]      # outside iron
-        self.wc = .25 * sum(self.nu * InnerProduct(b - (ROOT * self.Br if a == 2 else CF((0, 0))), b - (ROOT * self.Br if a == 2 else CF((0, 0)))) for a, b in enumerate(self.Bc)); self.plain = mesh.Materials("|".join([*(d for d in r.dom if d not in self.curves), magnetics.AIR]))
+        self.Hc = [self.nu * (b - (ROOT * self.Br if flat(a) else CF((0, 0)))) for a, b in enumerate(self.Bc)]      # outside iron
+        self.wc = .25 * sum(self.nu * InnerProduct(b - (ROOT * self.Br if flat(a) else CF((0, 0))), b - (ROOT * self.Br if flat(a) else CF((0, 0)))) for a, b in enumerate(self.Bc)); self.plain = mesh.Materials("|".join([*(d for d in r.dom if d not in self.curves), magnetics.AIR]))
 
     def amp_(self, i, a):
         if not hasattr(self, "Ip"): self.Ip = [[Parameter(float(q)) for q in k] for k in self.I]
@@ -350,49 +524,51 @@ class Swing(Field):
     def coil_data(self):
         """Of each coil: rms current and voltage, the power it draws and what it looks like from outside."""
         if hasattr(self, "_coils"): return self._coils
-        r, me = self.r, self.mem; out = []; T0 = me.T0; rms = lambda q: math.sqrt(.5 * float(q @ q))
+        r, me = self.r, self.mem; out = []; T0 = me.T0; rms = lambda q, more=0.0: math.sqrt(max(.5 * float(q @ q) + float(more), 0.0))
         for i, (c, q) in enumerate(zip(self.coils, self.hands)):
-            ids = [p["region"] for p in c["parts"]]; solid = any(d in self.eddy for d in ids); D = dx(definedon=r.mats(ids)); I = self.I[i]; o = dict(id=c["id"], regions=ids, N=c["N"], I=rms(I), steady=bool(c.get("steady")), phase=math.degrees(math.atan2(I[1], I[0])) if I[:2].any() else 0.0); o["density"] = max(c["N"] * o["I"] / self.area[d] / c["fill"] for d in ids)
+            ids = [p["region"] for p in c["parts"]]; solid = any(d in self.eddy for d in ids); D = dx(definedon=r.mats(ids)); I = self.I[i]; o = dict(id=c["id"], regions=ids, N=c["N"], I=rms(I, self.odd[0, i]), steady=bool(c.get("steady")), phase=math.degrees(math.atan2(I[1], I[0])) if I[:2].any() else 0.0); o["density"] = max(c["N"] * o["I"] / self.area[d] / c["fill"] for d in ids)
             have = all(r.dom[d]["mat"].get("sigma") not in (None, 0) for d in ids); R = me.R[c["id"]]
             if have and not solid: R = float(c.get("Rx") or 0) + float(Integrate(r.mesh.MaterialCF({d: self.wound[d] ** 2 / c["fill"] / r.expr(r.dom[d]["mat"]["sigma"], T0) for d in ids}, default=0) * r.w * D, r.mesh))      # as warm as it is now
-            if have: o["loss"] = float(Integrate(sum(j * j for j in self.Jall_) / 2 / r.mesh.MaterialCF({d: me.sig[d] for d in ids if d in me.sig}, default=1) * r.w * D, r.mesh)) if solid else (R - float(c.get("Rx") or 0)) * o["I"] ** 2; o["R"] = o["loss"] / o["I"] ** 2 if o["I"] else R - float(c.get("Rx") or 0)
+            if have: o["loss"] = self.eddy_loss(ids) if solid and self.tuned else float(Integrate(sum(j * j for j in self.Jall_) / 2 / r.mesh.MaterialCF({d: me.sig[d] for d in ids if d in me.sig}, default=1) * r.w * D, r.mesh)) if solid else (R - float(c.get("Rx") or 0)) * o["I"] ** 2; o["R"] = o["loss"] / o["I"] ** 2 if o["I"] else R - float(c.get("Rx") or 0)
             if not (self.loose and self.nets[c["id"]]):
-                link = np.array([float(me.W[i] @ y_) for y_ in self.rate]); U = (R if have else 0.0) * I + link; o["U"] = rms(U); o["power"] = .5 * float(U @ I); S = o["U"] * o["I"]
+                link = np.array([float(me.W[i] @ y_) for y_ in self.rate]); U = (R if have else 0.0) * I + link; o["U"] = rms(U, self.odd[1, i]); o["power"] = .5 * float(U @ I); S = o["U"] * o["I"]
                 if not o["steady"] and o["I"]: o["Z"] = o["U"] / o["I"]; o["L"] = float(link[1] * I[0] - link[0] * I[1]) / float(I[:2] @ I[:2]) / self.om; o["pf"] = o["power"] / S if S else 0.0
-                o["linked"] = math.hypot(link[0], link[1]) / self.om; o["bare"] = not have
+                o["linked"] = math.hypot(link[0], link[1]) / self.om if not self.tuned else float(np.abs(self.fine() @ np.array([0.0 if a == 2 and self.m == 3 else float(me.W[i] @ q) for a, q in enumerate(self.lift(self.now_, self.out_))])).max()); o["bare"] = not have
             out.append(o)
         self._coils = out; return out
 
-    def eddy_loss(self, ids): return float(Integrate(sum(q[d] * q[d] / self.mem.sig[d] * self.r.w / 2 * dx(definedon=self.r.mats([d])) for d in ids for q in self.Jc), self.r.mesh)) if ids else 0.0
+    def eddy_loss(self, ids):
+        if self.tuned: return sum(float(Integrate(self.g / self.mem.sig[d] * self.r.w * dx(definedon=self.r.mats([d])), self.r.mesh)) for d in ids)
+        return float(Integrate(sum(q[d] * q[d] / self.mem.sig[d] * self.r.w / 2 * dx(definedon=self.r.mats([d])) for d in ids for q in self.Jc[:self.m]), self.r.mesh)) if ids else 0.0
 
     def views(self, R):
         """What the pictures show. R: the smoothed parts of B."""
-        r, m = self.r, self.m; mesh = r.mesh; sq = lambda q: sum(b[q] * b[q] for b in R[:2])
+        r, m = self.r, self.m; mesh = r.mesh; sq = lambda q: sum(b[q] * b[q] for b in R[:2]); T = self.fine() if self.tuned else None
         top = self.reach(R)
-        bx, by = (sqrt(sq(i) + 1e-24) + (sqrt(R[2][i] ** 2 / 2 + 1e-24) if m == 3 else 0) for i in (0, 1)); b = self.raw_top(); h = mesh.MaterialCF({d: c(b) for d, c in self.curves.items()}, default=self.nu * b); mu = mesh.MaterialCF({d: b / (MU0 * c(b) + 1e-12) for d, c in self.curves.items()}, default=1 / (MU0 * self.nu))
+        bx, by = (sqrt(sq(i) + 1e-24) + (sqrt(R[2][i] ** 2 / 2 + 1e-24) if m == 3 else 0) if T is None else sqrt(self.most([(lambda q: q * q)(sum(float(p) * b[i] for p, b in zip(t, R))) for t in T]) + 1e-24) for i in (0, 1)); b = self.raw_top(); h = mesh.MaterialCF({d: c(b) for d, c in self.curves.items()}, default=self.nu * b); mu = mesh.MaterialCF({d: b / (MU0 * c(b) + 1e-12) for d, c in self.curves.items()}, default=1 / (MU0 * self.nu))
         lines = lambda a: self.C[a] * (x * x * 2 * math.pi if r.axi else 1) + (self.O[a][1] * math.pi * x * x if r.axi else self.O[a][0] * y - self.O[a][1] * x)
         F = dict(B=(top, None), Bx=(bx, None), By=(by, None), H=(h, None), flux=(lines(0), None), fluxq=(-lines(1), None))
         if m == 3: F["flux0"] = (lines(2) / ROOT, None)
         if self.soft: F["mur"] = (mu, self.soft)
-        if self.J or self.eddy: F["Jc"] = (sqrt(sum(j * j for j in self.Jall_) / 2 + 1e-300), [d for d in r.dom if d in self.J or d in self.eddy])
+        if self.J or self.eddy: j2 = sum(j * j for j in self.Jall_[:m]) / 2; F["Jc"] = (sqrt((j2 if T is None else mesh.MaterialCF({d: IfPos(self.g, self.g, 0) for d in self.eddy}, default=j2)) + 1e-300), [d for d in r.dom if d in self.J or d in self.eddy])
         have, cf = self.demag()
         if have: F["demag"] = (cf, have)
         return F
 
     def reach(self, B):
         """The largest size that a field reaches during a swing, from its parts."""
+        if self.tuned: return sqrt(self.most([(lambda u, v: u * u + v * v)(*(sum(float(p) * b[i] for p, b in zip(t, B)) for i in (0, 1))) for t in self.fine()]) + 1e-24)
         sq = lambda i, j: sum(b[i] * b[j] for b in B[:2]); xx, yy, xy_ = sq(0, 0), sq(1, 1), sq(0, 1)
         if self.m == 2: return sqrt((xx + yy) / 2 + sqrt((xx - yy) ** 2 / 4 + xy_ ** 2 + 1e-40) + 1e-24)      # half the long way across the ellipse it goes round
         o = []      # with a steady part: the largest at any of these angles
         for t in np.arange(48) * math.pi / 24: p = self.phi(t); u, v = (sum(p[a] * B[a][i] for a in range(3)) for i in (0, 1)); o.append(u * u + v * v)
-        while len(o) > 1: o = [IfPos(p - q, p, q) for p, q in zip(o[::2], o[1::2])] + o[len(o) & ~1:]      # in pairs: in one long row, every step would work out all those before it twice
-        return sqrt(o[0] + 1e-24)
+        return sqrt(self.most(o) + 1e-24)
 
     def raw_top(self): return self.reach(self.Bc)
 
     def demag(self):
         r = self.r; T = self.warm if self.warm is not None else CF(self.tref); have = [d for d in self.pm if r.dom[d]["mat"].get("Hcj") not in (None, 0)]; o = {}
-        for d in have: u = self.direction(d); h = [InnerProduct(q, u) for q in self.Hc]; o[d] = (sqrt(h[0] * h[0] + h[1] * h[1] + 1e-24) - h[2] / ROOT) / r.expr(r.dom[d]["mat"]["Hcj"], T)
+        for d in have: u = self.direction(d); h = [InnerProduct(q, u) for q in self.Hc]; o[d] = (self.most([-sum(float(p) * k for p, k in zip(t, h)) for t in self.fine()]) if self.tuned else sqrt(h[0] * h[0] + h[1] * h[1] + 1e-24) - h[2] / ROOT) / r.expr(r.dom[d]["mat"]["Hcj"], T)
         return have, r.mesh.MaterialCF(o, default=0)
 
     def report(self):
@@ -400,6 +576,7 @@ class Swing(Field):
         for b in o["bodies"]:
             q = self.peak(self.moments(lambda: Field.pull(self, b["regions"], b["at"]))); b["Fxp"], b["Fyp"], b["torquep"] = (float(k) for k in q)
         ins = [c.get("power") for c in o["coils"]]; loss = sum(c.get("loss", 0.0) + self.rx(c["id"]) * c["I"] ** 2 for c in o["coils"]); held = self.eddy_loss([d for d in self.eddy if d not in self.J]); o["swing"] = dict(f=self.om / 2 / math.pi, induced=held, steady=self.m == 3)
+        if self.tuned: o["swing"]["real"] = dict(runs=len(self.tunes), even=self.tuned["even"], gap=self.real.gap)
         if self.om and ins and all(q is not None for q in ins) and not any(self.out_.ravel()) and not any(c.get("bare") for c in o["coils"]): o["swing"].update(drawn=float(sum(ins)), lost=float(loss + held))
         return o
 
@@ -408,14 +585,14 @@ class Swing(Field):
     def beyond(self, p):
         """Out there: the largest field during a swing, and how far each direction gets."""
         hold = self.outside; out = []
-        for a in range(self.m):
+        for a in range(self.M):
             self.A.vec.FV().NumPy()[:] = self.now_[a]; self.outside = [float(q) for q in self.out_[:, a]]; self.net = sum(p_["way"] * c["N"] * self.I[i][a] * self.turn for i, c in enumerate(self.coils) for p_ in c["parts"]); out.append(super().beyond(p))
-        self.outside = hold; self.at(0.0); b = np.array(out); t = np.linspace(0, 2 * math.pi, 361); w = np.array([self.phi(q) for q in t]) @ b; return np.abs(w).max(0), float(np.hypot(*w.T).max())
+        self.outside = hold; self.at(); b = np.array(out); w = self.fine() @ b if self.tuned else np.array([self.phi(q) for q in np.linspace(0, 2 * math.pi, 361)]) @ b[:self.m]; return np.abs(w).max(0), float(np.hypot(*w.T).max())
 
     def probe(self, p):
         q, ids = p["qty"], p.get("regions", [])
         if q in ("mFxp", "mFyp", "mTqp"):
-            i = ("mFxp", "mFyp", "mTqp").index(q); return float(self.peak(self.moments(lambda: Field.force(self, ids, p.get("about"))[i])))
+            i = ("mFxp", "mFyp", "mTqp").index(q); return float(np.reshape(self.peak(self.moments(lambda: Field.force(self, ids, p.get("about"))[i])), -1)[0])
         if q == "meddy":
             mine = [d for d in ids if d in self.eddy]
             if not mine: raise EngineError("probe", "No current is induced here. That takes a solid conductor.")
@@ -434,6 +611,8 @@ class Swing(Field):
     def edge_flux(self, edges):
         """The most flux that passes these edges during a swing."""
         hold = self.b0; q = []
-        for a in range(self.m): self.at_part(a); q.append(super().edge_flux(edges))
-        self.at(0.0); return math.hypot(q[0], q[1]) + (abs(q[2]) / ROOT if self.m == 3 else 0.0)
+        for a in range(self.M if self.tuned else self.m): self.at_part(a); q.append(super().edge_flux(edges))
+        self.at()
+        if self.tuned: return float(np.abs(self.fine() @ np.array(q)).max())
+        return math.hypot(q[0], q[1]) + (abs(q[2]) / ROOT if self.m == 3 else 0.0)
     def at_part(self, a): self.A.vec.FV().NumPy()[:] = self.now_[a]; [o.Set(float(q)) for o, q in zip(self.out, self.out_[:, a])]

@@ -150,7 +150,7 @@ class Memory:
             if ids and F.winds: q.Set(f, definedon=r.mats(ids))
             self.out.append(q.vec.FV().NumPy().copy())
         self.weigh(); self.Yd = GridFunction(V); self.Je = self.density(self.Yd, [b["e"] for b in self.bits])
-        self.heat = r.on["heat"] and bool(F.eddy); self.L = L2(mesh, order=2, definedon=r.mats(F.eddy)) if self.heat else None; self.Q = GridFunction(self.L) if self.heat else None; self.qq = mesh.MaterialCF({d: j * j / sig[d] for d, j in self.Je.items()}, default=0)
+        self.heat = (r.on["heat"] or F.hard) and bool(F.eddy); self.L = L2(mesh, order=2, definedon=r.mats(F.eddy)) if self.heat else None; self.Q = GridFunction(self.L) if self.heat else None; self.qq = mesh.MaterialCF({d: j * j / sig[d] for d, j in self.Je.items()}, default=0)
         self.tmp, self.t2 = self.M.mat.CreateColVector(), self.M.mat.CreateColVector(); self.held = None; self.N = None; self.free = np.zeros(V.ndof, bool); self.free[F.S.idx] = True
 
     def density(self, rate, e):
@@ -234,7 +234,7 @@ class Memory:
 
 
 class Field:
-    ac = None; warm = None      # see swing.py: currents that alternate, averaged over a swing, and the temperature they feel
+    ac = None; warm = None; hard = False      # see swing.py: currents that alternate, averaged over a swing, the temperature they feel, and whether solid iron saturates in them
     def __init__(self, run):
         r = self.r = run; m = r.job.get("magnetics") or {}; self.coils, self.magnets, self.outside = m.get("coils", []), m.get("magnets", {}), m.get("outside", (0, 0)); self.space = r.mesh._space; mesh = r.mesh
         self.area = {d: float(Integrate(CF(1) * dx(definedon=r.mats([d])), mesh)) for d in r.dom}; self.all = "|".join([*r.dom, AIR]); self.near = mesh.Materials(self.all); self.far = mesh.Materials(FAR)

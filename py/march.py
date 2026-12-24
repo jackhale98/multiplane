@@ -105,7 +105,7 @@ class Fields:
     def size(self, n): return max(self.seen[n], self.floor[n])
 
     def ready(self, u, t):      # the field of alternating currents feels the temperature at the start of every step
-        sw = self.r.swing; self.r.clock.set(t); hold = self.vec.copy(); self.vec[:] = u; sw.heed(); self.vec[:] = hold; sw.meet()
+        sw = self.r.swing; self.r.clock.set(t); hold = self.vec.copy(); self.vec[:] = u; sw.heed(); self.vec[:] = hold; sw.meet(); sw.check()
 
     def mine(self): return self.S.slow or engine.DirectSolver.last is self.S
 
