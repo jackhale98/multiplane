@@ -27,6 +27,8 @@ Opening the file directly does not work, because browsers block workers and WebA
 | Path | What it does |
 | --- | --- |
 | `js/sketch.js` | Sketch, constraints (PlaneGCS), region finding |
+| `js/bring.js`, `js/dxf.js`, `js/svg.js` | Bringing in a drawing: the dialog, and the two readers |
+| `js/tidy.js`, `js/trace.js` | Cleaning a drawing up: curves into arcs, gaps, doubles, crossings, relations |
 | `js/model.js`, `js/catalog.js` | Project format, materials, conditions, examples |
 | `js/job.js` | Turns a project into a solver job; formulas and measurements |
 | `js/checks.js` | Warnings and advice |
@@ -42,6 +44,19 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `native/mf.c`, `js/linear.js`, `js/thread.js` | Multicore solver for the equations, and the browser side of it |
 | `sw.js` | Offline use, and the page headers that allow several cores |
 | `vendor/` | Unmodified engines. See `licences.html` |
+
+## Bring in a drawing
+
+Drop a DXF or SVG file on the page, or choose *Open file*. A preview shows the size, the closed areas and anything that needs attention before you take it over, as a new project or added to the drawing you have open.
+
+- **Reads** lines, arcs, circles, ellipses, polylines, splines, filled shapes and blocks, from text and binary DXF. From SVG: every shape and path, with their transforms, in the units of the page.
+- **Units, origin, layers**: taken from the file, and yours to change. Frozen layers and centre lines are left out unless you ask for them. So are texts, dimensions and hatching.
+- **Cleans up**: closes tiny gaps, drops lines drawn twice, adds corners where lines meet or cross, and turns a circle made of many short lines back into a circle. Larger gaps are marked, with a button that closes them.
+- **Keeps it editable**: level, upright, tangent and equal edges are recognised, so you can give the drawing sizes and parameters.
+
+Ellipses, splines and other free curves are followed by arcs, within a 5,000th of the drawing's size unless you say otherwise. Such a curve counts as one edge and is held as drawn until you let it go. Outlines of more than about 150 edges stay held, because they are too large to resize as one. DWG, STEP and STL files need to be saved as DXF first.
+
+Checked against ezdxf on 88 random DXF files, and against the browser's own shapes on 75 random SVG files.
 
 ## Flow
 
@@ -156,6 +171,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | Command | What it checks |
 | --- | --- |
 | `node test/sketch.test.mjs` | Constraints, regions, splitting, fillets, shapes that touch |
+| `node test/import.mjs` | DXF and SVG files with known shapes, cleaning them up, and the dialog with mouse and touch. Add `dxf`, `clean`, `svg` or `app` to run only that |
 | `python3 test/validate.py` | Published and closed-form answers, native NGSolve |
 | `node test/browser-bench.mjs` | The same answers inside Chromium |
 | `node test/points.mjs` | Placing points, loads and supports on points and corners, and that every arrow points the way the solver pushes |
@@ -169,7 +185,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/gaps.py` | Gaps that close: the same parts drawn in their moved place, beam theory, and a mass on a spring. Add part of a test's name to run only that |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`) |
 
-The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The two browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
+The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The three browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
 
 ## Limits
 

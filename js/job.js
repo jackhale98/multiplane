@@ -1,6 +1,6 @@
 // Model -> solver job. Everything the user typed is resolved here; problems come back as a list, never as a crash.
 import * as S from './sketch.js'; import { params, field, value, bind } from './expr.js'; import { CONDITIONS, AT_POINT, ON_REGION, PROPS, QTY, fits, swinging, CHANNEL, WOUND, OWN, DRIVE, ON_FACE, fieldsOf, phyOf, offered, worksWith, labelOf, slug, follows, SNAPS } from './catalog.js'; import { UNITS, SIGNALS, WARM, signal, varied, lively, sample, pace, top, reduce, unitOf, starts } from './time.js';
-export const curveName = (m, id) => m.sketch.curves[id]?.name || 'Edge ' + String(id).replace(/\D+/g, '');
+export const curveName = (m, id) => { const c = m.sketch.curves[id]; return c?.name || (c?.run ? 'Curve ' + c.run.slice(1) : 'Edge ' + String(id).replace(/\D+/g, '')); }, edgeNames = (m, l) => [...new Set((l || []).map(e => curveName(m, e)))];      // a curve made of several arcs goes by one name
 export const pointName = (m, id) => { const q = m.sketch.points[id]; return q?.name || (id === 'O' ? 'Origin' : (q?.keep ? 'Point ' : 'Corner ') + String(id).replace(/\D+/g, '')); };
 export function matchRegions(m, f) {       // keep each region's name and material through edits: best overlap of bounding edges wins
   const old = m.regions || [], free = new Set(old.keys()), out = new Array(f.length), pairs = [];
@@ -36,7 +36,7 @@ export function clusters(m, prep, charged) {      // charged: what the electric 
   const out = {}; for (const r of R) if (on.has(r.id)) (out[top(r.id)] ??= []).push(r.id); return { kind, parts: Object.values(out) };
 }
 // Points: corners of the shape and points the user placed. Loads and supports on them need a solid part there.
-export const spots = (s, side) => new Set([...Object.keys(s.points).filter(p => s.points[p].keep), ...Object.keys(side || {}).filter(e => s.curves[e]).flatMap(e => S.endpoints(s.curves[e]))]);
+export const spots = (s, side) => { const calm = S.quiet(s); return new Set([...Object.keys(s.points).filter(p => s.points[p].keep), ...Object.keys(side || {}).filter(e => s.curves[e]).flatMap(e => S.endpoints(s.curves[e]))].filter(p => !calm.has(p))); };
 export function aroundPoint(m, sk, faces, regions, p) { const { x, y } = sk.points[p], on = new Set(), L = Math.max(1, ...faces.faces.flatMap(f => f.outer.q.map(q => Math.abs(q[0]) + Math.abs(q[1])))); faces.faces.forEach((f, i) => { if (S.contains(f, x, y)) on.add(i); }); for (const [e, s] of Object.entries(faces.side)) if (sk.curves[e] && S.dist(sk, sk.curves[e], x, y) < L * 1e-6) s.forEach(i => on.add(i)); return [...on].map(i => m.materials[regions[i]?.mat]).filter(Boolean); }
 export const refusesPoint = (kind, mats, beam) => beam && kind in AT_POINT ? 'is a single point. Loads and supports on a beam run along its whole length, so they need an edge' : !(kind in AT_POINT) ? 'is a single point, and this needs an edge' : mats.some(q => q.kind === 'solid') ? '' : mats.length ? `lies in ${mats[0].name}, and a fluid can't be held or pushed` : 'isn\'t on the part';
 export const whyPoint = (m, prep, kind, p) => !prep.faces || !prep.sketch.points[p] ? 'isn\'t on the part' : refusesPoint(kind, aroundPoint(m, prep.sketch, prep.faces, prep.regions, p), m.physics.mode === 'beam');

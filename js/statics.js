@@ -1,6 +1,6 @@
 // Everything on screen for the electric field: electrodes and charge in Set up; charge, capacitance, forces and insulation in Results.
-import { h, btn, seg, pick, sw, sec } from './ui.js'; import { CONDITIONS, MIRROR_E, fieldsOf, wired, swinging, fmt, si } from './catalog.js'; import { regionName, curveName } from './job.js'; import { varyBox } from './clock.js';
-const set = v => (v ?? '') !== '', names = (m, e) => [...(e.regions || []).map(r => regionName(m, m.regions.find(q => q.id === r) || {})), ...(e.edges || []).map(c => curveName(m, c))], short = l => l.length > 2 ? `${l[0]} +${l.length - 1}` : l.join(', ');
+import { h, btn, seg, pick, sw, sec } from './ui.js'; import { CONDITIONS, MIRROR_E, fieldsOf, wired, swinging, fmt, si } from './catalog.js'; import { regionName, curveName, edgeNames } from './job.js'; import { varyBox } from './clock.js';
+const set = v => (v ?? '') !== '', names = (m, e) => [...(e.regions || []).map(r => regionName(m, m.regions.find(q => q.id === r) || {})), ...edgeNames(m, e.edges)], short = l => l.length > 2 ? `${l[0]} +${l.length - 1}` : l.join(', ');
 export const metal = (m, r) => set(m.materials[r?.mat]?.sigma), onElectrode = (m, id) => Object.entries(m.bcs).find(([, b]) => (b.kind === 'electrode' || b.kind === 'charge') && b.regions.includes(id));
 
 // ---- Set up. Whether voltages stand still or swing is one choice, shared with the currents of magnets and coils
