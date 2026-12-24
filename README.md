@@ -33,6 +33,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `js/studies.js`, `js/pool.js`, `js/worker.js` | Sweeps, optimisation, mesh check; parallel solver workers |
 | `js/view.js`, `js/field.js`, `js/plot.js`, `js/ui.js` | Drawing, result colours, charts, panels |
 | `py/engine.py` | The physics, written for NGSolve |
+| `py/magnetics.py` | Magnetic fields, and the open space around the part |
 | `py/modes.py`, `js/shapes.js` | Natural frequencies and buckling, and how they are named and drawn |
 | `native/mf.c`, `js/linear.js`, `js/thread.js` | Multicore solver for the equations, and the browser side of it |
 | `sw.js` | Offline use, and the page headers that allow several cores |
@@ -58,6 +59,22 @@ Beams are solved with a small set of section shapes that is checked against the 
 - Held ends also stop a squeezed wall from getting wider. In short beams that brings rippling on 1 to 2% earlier.
 - Whatever pushes on the free end of a cantilever is taken to keep the section's shape there. A bare end buckles earlier, by about 1% for the first shape of the thin channel tested, and by much more for some of its higher ones.
 
+## Magnetics
+
+For flat parts seen edge-on, long parts and round parts. Draw the iron, the magnets and the coils; the space around them is added for you and has no edge to choose.
+
+- **Coils**: turns, current and how full the slot is. Mark one region as current out of the page and another as current into it. In round parts one region is the whole winding.
+- **Magnets**: strength and direction, straight, at an angle, or outwards all round. The app warns when a magnet works close to the point where it would lose strength.
+- **Iron**: follows a measured curve, so it saturates. You can paste your own curve, or give a fixed permeability.
+- **Mirror lines**: solve half or a quarter of a symmetric layout.
+- **Field from outside**: put the part in an even field.
+
+Results are the field with its field lines, the pull and turning force on each separate part, inductance, flux linked, resistance and loss of a coil, and stored energy. Coil loss warms the part, a warm coil loses more, and a warm magnet pulls less. The pull goes into the stress, and into the CalculiX export.
+
+Checked against closed-form answers for wires, rings, thick coils, magnets and iron in a field: fields, forces and inductances come within 0.3%, most of them within 0.1%. The loosest one is the pull on a round iron part that all but touches its coil, 1.1% off. Lifting magnets, one of them deep in saturation, and a pot magnet were also solved in GetDP, an independent program: flux and pull agree within 0.4%. Your own iron data and air gaps will matter more than that. A pull across a small gap changes a lot with a small change in the gap.
+
+The electrical steel curve comes from the [SIWATT M330-50A data sheet](https://cms.sij.si/storage/336/SIWATT-M330-50A.pdf), the mild steel from [1010 steel measured at SLAC](https://www.slac.stanford.edu/pubs/slacpubs/5000/slac-pub-5168.pdf), and the neodymium grades from the [Arnold catalogue](https://www.arnoldmagnetics.com/wp-content/uploads/2017/10/Catalog-151021.pdf). The ferrite values are typical ones, not from a data sheet.
+
 ## Speed
 
 - Equations are solved on up to eight cores. Browsers allow that only on an isolated page, so the first visit reloads once.
@@ -68,19 +85,21 @@ Beams are solved with a small set of section shapes that is checked against the 
 
 | Command | What it checks |
 | --- | --- |
-| `node test/sketch.test.mjs` | Constraints, regions, splitting, fillets |
+| `node test/sketch.test.mjs` | Constraints, regions, splitting, fillets, shapes that touch |
 | `python3 test/validate.py` | Published and closed-form answers, native NGSolve |
 | `node test/browser-bench.mjs` | The same answers inside Chromium |
 | `node test/points.mjs` | Placing points, loads and supports on points and corners, and that every arrow points the way the solver pushes |
 | `python3 test/systems.py` | Twenty-three systems unlike the examples: several solids, several fluids, separate bodies, flow through the page. Known answers, and heat and force balances |
 | `python3 test/shapes.py` | Frequencies and buckling: textbook answers, and CalculiX on the same mesh and as 3D beams (needs `ccx`). Add `known`, `flat` or `beams` to run one part |
-| `python3 test/compare_ccx.py` | The same model in CalculiX, node by node (needs `ccx`) |
+| `python3 test/magnets.py` | Magnetics: textbook answers, mirror lines, heat and stress from a coil, and the same magnet in GetDP (needs `getdp`). Add part of a group's name to run only that |
+| `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`) |
 
 The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The two browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
 
 ## Limits
 
 - Steady state only. No time stepping.
+- Magnetics: steady fields only, so no eddy currents, no iron loss and nothing that moves. Iron keeps no magnetism of its own, and magnets are taken as linear. A flat part is treated as a slice of a long one, so the field that spreads at its two faces is left out. Current from the electric physics makes no magnetic field; use a coil.
 - Incompressible flow, and smooth (laminar) when it runs in the page. No rough walls, boiling or free surfaces.
 - Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
 - Frequencies and buckling: flat parts that bend out of the page and round parts that go oval are not covered. A beam has the same section and bending moment all along, no twisting load, and doesn't bend under its own weight. Fluid pressure is not passed to it.

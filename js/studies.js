@@ -1,5 +1,5 @@
 // Sweeps, sensitivity, optimisation, mesh check. All run many variants of the same model on the worker pool.
-import { build, readProbes } from './job.js';
+import { build, readProbes, unknowns } from './job.js';
 const lean = j => ({ ...j, ccx: false });
 export async function variant(pool, m, over, { signal, log, opt } = {}) {
   const b = build(m, over, { lean: true, ...opt }); if (!b.job || b.bad.length) return { over, error: b.bad[0]?.msg || 'This variant can\'t be built.' };
@@ -10,14 +10,14 @@ export const range = (a, b, n) => Array.from({ length: n }, (_, i) => n < 2 ? a 
 export async function convergence(pool, m, { signal, onone } = {}) {      // the same model on ever finer meshes
   let sc = [1.5, 1, .67, .45], n = 0, limited = false; pool.warm(Math.min(sc.length, pool.max));
   if (pool.cap) {      // a phone: one coarse solve tells how fine the finest mesh can be, then the others are spaced from there
-    const r = await variant(pool, m, {}, { signal, opt: { scale: 1.5, adapt: 0 } }), d = r.meta ? (r.meta.dofs || 0) + (r.meta.dofsS || 0) : 0, f = 1.5 * (r.meta?.eased || 1) * (d * 1.15 / pool.cap) ** .65; if (f > .45) { limited = true; sc = [2.744, 1.96, 1.4, 1].map(k => k * f); }
+    const r = await variant(pool, m, {}, { signal, opt: { scale: 1.5, adapt: 0 } }), d = r.meta ? unknowns(r.meta) : 0, f = 1.5 * (r.meta?.eased || 1) * (d * 1.15 / pool.cap) ** .65; if (f > .45) { limited = true; sc = [2.744, 1.96, 1.4, 1].map(k => k * f); }
   }
   const rs = await Promise.all(sc.map(async (s, i) => { const r = await variant(pool, m, {}, { signal, opt: { scale: s, adapt: 0 } }); r.scale = s; r.i = i; if (!r.aborted) onone?.(r, ++n, sc.length); return r; })); return Object.assign(judge(m, rs), { limited });
 }
 export function judge(m, rs) {
   const ok = rs.filter(r => r.probes), out = { runs: rs, probes: {} }; if (ok.length < 3) return out;
   for (const id in m.probes) {
-    const q = ok.map(r => ({ h: r.scale, v: r.probes[id]?.v, dofs: (r.meta.dofs || 0) + (r.meta.dofsS || 0) })).filter(p => Number.isFinite(p.v)); if (q.length < 3) continue;
+    const q = ok.map(r => ({ h: r.scale, v: r.probes[id]?.v, dofs: unknowns(r.meta) })).filter(p => Number.isFinite(p.v)); if (q.length < 3) continue;
     const v = q.map(p => p.v), n = v.length, d1 = Math.abs(v[n - 2] - v[n - 3]), d2 = Math.abs(v[n - 1] - v[n - 2]), ref = Math.max(Math.abs(v[n - 1]), 1e-12), last = d2 / ref, r = q[n - 2].h / q[n - 1].h; let order = d1 > 0 && d2 > 0 ? Math.log(d1 / d2) / Math.log(r) : NaN; let verdict, est = NaN;
     const mono = Math.sign(v[n - 1] - v[n - 2]) === Math.sign(v[n - 2] - v[n - 3]);
     const grow = q.slice(1).every((p, i) => Math.abs(p.v) > Math.abs(q[i].v)) && Math.abs(v[n - 1] / v[0]) > 1.12 && !(order > .8);

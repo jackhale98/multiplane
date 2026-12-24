@@ -115,19 +115,32 @@ function labelPoint(g) {      // a point well inside the region, for its name an
   const d = (x, y) => { let m = 1e99; for (const q of all) for (let i = 0, j = q.length - 1; i < q.length; j = i++) { const [ax, ay] = q[j], [bx, by] = q[i], l = (bx - ax) ** 2 + (by - ay) ** 2 || 1, t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l)); m = Math.min(m, hyp(x - ax - t * (bx - ax), y - ay - t * (by - ay))); } return m; };
   for (let i = 1; i < 24; i++) for (let j = 1; j < 24; j++) { const x = x0 + (x1 - x0) * i / 24, y = y0 + (y1 - y0) * j / 24; if (contains(g, x, y)) { const m = d(x, y); if (m > best[0]) best = [m, x, y]; } } return best.slice(1);
 }
+export function centroid(g) { let A = 0, X = 0, Y = 0; for (const l of [g.outer, ...g.holes]) { let a = 0, x = 0, y = 0; const q = l.q; for (let i = 0; i < q.length; i++) { const [x0, y0] = q[i], [x1, y1] = q[(i + 1) % q.length], c = x0 * y1 - x1 * y0; a += c / 2; x += (x0 + x1) * c / 6; y += (y0 + y1) * c / 6; } const s = (l === g.outer ? 1 : -1) * Math.sign(a); A += s * a; X += s * x; Y += s * y; } return [X / A, Y / A]; }
 export const contains = (g, x, y) => inside(g.outer.q, x, y) && !g.holes.some(h => inside(h.q, x, y));
 // ---- crossings -----------------------------------------------------------
 export function crossings(s) {
   const c = Object.entries(s.curves).filter(e => !e[1].construction).map(([id, c]) => ({ id, c, q: sample(s, c, 64) })), o = [];
   for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++) {
-    const A = c[i], B = c[j], sh = endpoints(A.c).filter(p => endpoints(B.c).includes(p)).map(p => P(s, p)), tol = 1e-3 * Math.min(curveLen(s, A.c), curveLen(s, B.c));
+    const A = c[i], B = c[j], on = over(s, A, B); if (on) { o.push({ a: A.id, b: B.id, ...on }); continue; } const sh = endpoints(A.c).filter(p => endpoints(B.c).includes(p)).map(p => P(s, p)), tol = 1e-3 * Math.min(curveLen(s, A.c), curveLen(s, B.c));
     for (let a = 1; a < A.q.length; a++) for (let b = 1; b < B.q.length; b++) { const [p, q] = [A.q[a - 1], A.q[a]], [u, w] = [B.q[b - 1], B.q[b]], r = [q[0] - p[0], q[1] - p[1]], t = [w[0] - u[0], w[1] - u[1]], den = r[0] * t[1] - r[1] * t[0]; if (Math.abs(den) < 1e-12) continue; const l = ((u[0] - p[0]) * t[1] - (u[1] - p[1]) * t[0]) / den, m = ((u[0] - p[0]) * r[1] - (u[1] - p[1]) * r[0]) / den; if (l < -1e-9 || l > 1 + 1e-9 || m < -1e-9 || m > 1 + 1e-9) continue; const x = p[0] + l * r[0], y = p[1] + l * r[1]; if (sh.some(k => hyp(k.x - x, k.y - y) < Math.max(tol, 1e-6) * 20) || o.some(k => hyp(k.x - x, k.y - y) < tol)) continue; o.push({ a: A.id, b: B.id, x, y }); }
   } return o;
 }
+// two edges on top of each other: the same edge twice, or lines that leave one corner in the same direction
+function over(s, A, B) {
+  const p = A.c, q = B.c; if (p.type !== q.type) return null; const twin = () => { const [x, y] = midOf(s, p); return { x, y, twin: true }; };
+  if (p.type !== 'line') { const a = P(s, p.c), b = P(s, q.c); return hyp(a.x - b.x, a.y - b.y) < 1e-6 && (p.type === 'circle' ? Math.abs(p.r - q.r) < 1e-6 : p.a === q.a && p.b === q.b) ? twin() : null; }
+  const e = [p.a, p.b].filter(k => k === q.a || k === q.b); if (e.length === 2) return twin(); if (!e.length) return null; const o = P(s, e[0]), [u, v] = [p, q].map(c => { const f = P(s, c.a === e[0] ? c.b : c.a); return { x: f.x - o.x, y: f.y - o.y, f }; }), lu = hyp(u.x, u.y), lv = hyp(v.x, v.y), n = lu < lv ? u : v; return u.x * v.x + u.y * v.y > 0 && Math.abs(u.x * v.y - u.y * v.x) / Math.max(lu, lv, 1e-12) < 1e-6 ? { x: n.f.x, y: n.f.y } : null;
+}
+// keep one of two equal edges. Whatever was said about the other one now holds for it; returns the sizes it took over
+export function unite(s, keep, gone) {
+  const moved = [], has = (...t) => Object.values(s.cons).some(q => t.includes(q.type) && q.c === keep); (s.merged ??= []).push([gone, keep, s.curves[gone].from]);
+  for (const [k, q] of Object.entries(s.cons)) { if (q.c !== gone && q.d !== gone) continue; if (['h', 'v'].includes(q.type) ? has('h', 'v') : ['len', 'rad', 'dia'].includes(q.type) && has('len', 'rad', 'dia')) { delete s.cons[k]; continue; } for (const e of ['c', 'd']) if (q[e] === gone) q[e] = keep; if (q.type in DIMS) moved.push(k); if (q.c === q.d || Object.entries(s.cons).some(([i, o]) => i !== k && o.type === q.type && o.p === q.p && o.q === q.q && (o.c === q.c && o.d === q.d || o.c === q.d && o.d === q.c))) delete s.cons[k]; }
+  delete s.curves[gone]; return moved.filter(k => s.cons[k]);
+}
 export function split(s, id, x, y, pid) {     // put a point on a curve and divide it there
   const c = s.curves[id]; pid ??= uid(s.points, 'p'); s.points[pid] ??= { x, y };
-  if (c.type === 'circle') return pid; const n = uid(s.curves, 'c'); s.curves[n] = { ...c, a: pid, name: undefined, from: id }; c.b = pid;
-  for (const [k, q] of Object.entries(s.cons)) if (['len', 'eq'].includes(q.type) && (q.c === id || q.d === id) && c.type === 'line') delete s.cons[k];
+  if (c.type === 'circle') return pid; const n = uid(s.curves, 'c'), far = c.b; s.curves[n] = { ...c, a: pid, name: undefined, from: id }; c.b = pid;
+  for (const [k, q] of Object.entries(s.cons)) if (c.type === 'line' && (q.c === id || q.d === id)) { if (q.type === 'len') s.cons[k] = { type: 'dist', p: c.a, q: far, expr: q.expr, ...(q.off !== undefined && { off: q.off }) }; else if (q.type === 'eq') delete s.cons[k]; }
   s.cons[uid(s.cons, 'k')] = c.type === 'line' ? { type: 'par', c: id, d: n } : { type: 'eq', c: id, d: n }; return pid;
 }
 export function circleToArcs(s, id, p, q) { const c = s.curves[id], n = uid(s.curves, 'c'); s.curves[id] = { type: 'arc', c: c.c, a: p, b: q, name: c.name }; s.curves[n] = { type: 'arc', c: c.c, a: q, b: p, from: id }; for (const k of Object.values(s.cons)) if (k.c === id && k.type === 'on') k.type = 'on'; return n; }
