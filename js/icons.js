@@ -21,6 +21,7 @@ Object.assign(I, {
   strain: '<path d="M3 17h7v-7H3Z"/><path d="M3 10 11 3h7l-8 7M18 3v7l-8 7"/>',
   axi: '<path d="M12 2v20" stroke-dasharray="4 1.5 1 1.5"/><ellipse cx="12" cy="6" rx="8" ry="2.5"/><path d="M4 6v11c0 1.4 3.6 2.5 8 2.500s8-1.1 8-2.500V6"/>',
   draw: '<path d="M4 20 4 6h9"/><path d="M4 20h16v-7"/><path d="m10 14 1-3.500L19 2.500l2.5 2.5-8 8Z"/>',
+  through: '<circle cx="12" cy="12" r="8.5"/>' + dot(12, 12),
   setup: '<path d="M3 17h18M5 21l2-4M11 21l2-4M17 21l2-4"/><path d="M5 17V9h14v8"/><path d="M12 1.500V8M9.8 5.5 12 8.300l2.2-2.8"/>',
   results: '<path d="M4 4h16v16H4Z"/><path d="M4 14c4 0 5-2 7-5s4-5 9-5M4 18c7 0 8-3 10-6s3-4 6-4M10 20c5-1 6-6 10-7"/>',
   explore: '<path d="M4 3v17h17"/><path d="M7 16c3-9 6-10 13-10"/>' + dot(7, 16) + dot(11, 8.6) + dot(20, 6),

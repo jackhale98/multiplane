@@ -37,19 +37,26 @@ export const CONDITIONS = {
   outlet: ['flow', 'Outlet', 'Fluid can leave here.', [['p', 'Pressure', 'Pa', 1, '0', []]]],
   slip: ['flow', 'Symmetry / no friction', 'Fluid slides along this edge freely. Use it for a symmetry line.', []],
   movingwall: ['flow', 'Moving wall', 'The wall slides along itself: to the right, or upwards if it is vertical. A round wall turns anticlockwise. Use a minus sign for the other way.', [['U', 'Speed', 'm/s', 1, '0.1', []]]],
+  through: ['flow', 'Flow through the page', 'Fluid runs along this channel, towards you or away from you, such as coolant in a drilled plate. It has settled: the drawing shows one slice well inside the channel.', [['U', 'Average speed', 'm/s', 1, '1', []], ['Q', 'Flow rate', 'L/min', 1 / 6e4, '5', []], ['G', 'Pressure drop', 'kPa/m', 1e3, '1', []], ['T', 'Enters at', '°C', 1, '20', []], ['at', 'Distance from entry', 'mm', 1e-3, '0', []]]],
   voltage: ['electric', 'Voltage', 'Keeps the edge at this voltage.', [['V', 'Voltage', 'V', 1, '0', []]]],
   current: ['electric', 'Current', 'A total current entering through the edge.', [['I', 'Current', 'A', 1, '100', []]]],
 };
 // These also work on a single point. A shared force is split equally between its points.
+export const DRIVE = { speed: ['U', 'Speed'], rate: ['Q', 'Flow rate'], drop: ['G', 'Pressure drop'] };      // what sets the flow along a channel
+export const fieldsOf = (b, ph) => CONDITIONS[b.kind][3].filter(([k]) => b.kind === 'inlet' && k === 'T' ? ph.heat : b.kind !== 'through' ? true : k === 'T' || k === 'at' ? ph.heat : k === DRIVE[b.drive || 'speed'][0]);      // the ones that count now
 export const AT_POINT = { fixed: 'Holds the point still. The part can still turn about it.', displacement: 'Moves the point by a known amount. Leave one blank to let that direction move freely.', force: 'A total force. If it has several points, they share it equally.' };
 // field -> [label, unit shown, SI -> shown, physics, needs]
 export const FIELDS = {
   svm: ['Von Mises stress', 'MPa', 1e-6, 'structure'], s1: ['Largest tension', 'MPa', 1e-6, 'structure'], s3: ['Largest compression', 'MPa', 1e-6, 'structure'], umag: ['Movement', 'mm', 1e3, 'structure'], ux: ['Movement sideways', 'mm', 1e3, 'structure'], uy: ['Movement up', 'mm', 1e3, 'structure'], sxx: ['Stress in x', 'MPa', 1e-6, 'structure'], syy: ['Stress in y', 'MPa', 1e-6, 'structure'], sxy: ['Shear stress', 'MPa', 1e-6, 'structure'], szz: ['Stress out of plane', 'MPa', 1e-6, 'structure'], sf: ['Safety factor on yield', '', 1, 'structure'],
-  T: ['Temperature', '°C', 1, 'heat'], q: ['Heat flux', 'kW/m²', 1e-3, 'heat'], speed: ['Flow speed', 'm/s', 1, 'flow'], vx: ['Speed in x', 'm/s', 1, 'flow'], vy: ['Speed in y', 'm/s', 1, 'flow'], p: ['Fluid pressure', 'Pa', 1, 'flow'], J: ['Current density', 'A/mm²', 1e-6, 'electric'], V: ['Voltage', 'V', 1, 'electric'],
+  T: ['Temperature', '°C', 1, 'heat'], q: ['Heat flux', 'kW/m²', 1e-3, 'heat'], speed: ['Flow speed', 'm/s', 1, 'flow'], vz: ['Speed through the page', 'm/s', 1, 'flow'], vx: ['Speed in x', 'm/s', 1, 'flow'], vy: ['Speed in y', 'm/s', 1, 'flow'], p: ['Fluid pressure', 'Pa', 1, 'flow'], J: ['Current density', 'A/mm²', 1e-6, 'electric'], V: ['Voltage', 'V', 1, 'electric'],
 };
 export const TOTALS = {
   Rx: ['Support force sideways', 'N', 1, 'structure'], Ry: ['Support force up', 'N', 1, 'structure'], heat: ['Heat in through edge', 'W', 1, 'heat'], Fx: ['Fluid force sideways (drag)', 'N', 1, 'flow'], Fy: ['Fluid force up (lift)', 'N', 1, 'flow'], flowrate: ['Flow rate out', 'cm³/s', 1e6, 'flow'], current: ['Current in through edge', 'A', 1, 'electric'],
 };
+export const CHANNEL = {      // of a whole channel with flow through the page
+  tflow: ['Flow rate', 'L/min', 6e4, 'flow'], tdrop: ['Pressure drop', 'kPa/m', 1e-3, 'flow'], tre: ['Reynolds number', '', 1, 'flow'], theat: ['Heat taken', 'W', 1, 'heat'], tbulk: ['Coolant temperature', '°C', 1, 'heat'], twarm: ['Coolant warms by', '°C/m', 1, 'heat'], thtc: ['Heat transfer coefficient', 'W/m²·K', 1, 'heat'],
+};
+export const QTY = { ...FIELDS, ...TOTALS, ...CHANNEL };
 export const AGG = { max: 'Highest', min: 'Lowest', avg: 'Average', total: 'Total' };
 export const MODES = { stress: ['Thin plate', 'Flat part, free to get thinner or thicker (plane stress).'], strain: ['Long section', 'A slice of something long, such as a pipe or dam (plane strain).'], axi: ['Round part', 'Spun around the vertical axis x = 0 (axisymmetric).'] };
 export const fmt = (v, d = 4) => { if (v === null || v === undefined || Number.isNaN(v)) return '–'; if (!Number.isFinite(v)) return v > 0 ? '∞' : '−∞'; const a = Math.abs(v); if (a !== 0 && (a >= 1e6 || a < 1e-4)) { const [m, e] = v.toExponential(Math.max(0, d - 2)).split('e'); return `${m.replace('-', '−')}×10${[...String(+e)].map(c => '⁰¹²³⁴⁵⁶⁷⁸⁹'[c] || '⁻').join('')}`; } const s = a === 0 ? '0' : a >= 1e4 ? (+v.toPrecision(d)).toLocaleString('en') : String(+v.toPrecision(d)); return s.replace('-', '−'); };

@@ -10,12 +10,21 @@ LAME = 10e6 * 1300 / 500, 10e6 * .02 / 200e9 * ((1 - .09) * 1300 / 500 + .3 * 1.
 def beam(x=.1, a=.06, L=.2, P=1000, EI=200e9 * .01 * .01 ** 3 / 12, GA=5 / 6 * 200e9 / 2.6 * 1e-4):      # right of the load, bending plus shear
     c = L - x; return -(P * a * c * (L * L - a * a - c * c) / (6 * L * EI) + P * a * c / (L * GA))
 PLATE = -100 * .1 ** 2 * 3.3 / (16 * math.pi * 200e9 * .005 ** 3 / (12 * (1 - .09)) * 1.3)
+def smooth(v, A, D=.01): U = v["rate"] / A; return v["drop"] * D / (998 * U * U / 2) * v["Re"], v["h"] * D / .6      # friction factor times Reynolds number, and Nusselt number
+def handbook(v, D=.01, Pr=1e-3 * 4182 / .6): f = (.79 * math.log(v["Re"]) - 1.64) ** -2; return f, f / 8 * (v["Re"] - 1000) * Pr / (1 + 12.7 * math.sqrt(f / 8) * (Pr ** (2 / 3) - 1))      # Petukhov, Gnielinski
+TUBES = 40 / (1 / (4.364 * .6 * math.pi) + math.log(5 / 4) / (2 * math.pi * 398) + 1 / (6.181 * .6 * math.pi))
+SCREW = 1e6 * .005 ** 2 / 1200 * (1 - 192 / math.pi ** 5 / 8 * sum(math.tanh(n * math.pi * 4) / n ** 5 for n in (1, 3, 5, 7))) * .04 * .005
 KNOWN = {   # name -> [(label, value, reference, tolerance)]
     "bimetal strip": lambda v: [("tip bends (Timoshenko)", v["tip"], bimetal(), .01)],
     "three-layer wall": lambda v: [("heat through", v["q"], WALL, 1e-4), ("inside face", v["Tin"], 20 - WALL / .04 / 8, 1e-4)],
     "pressurised pipe, load from the fluid": lambda v: [("hoop stress (Lame)", v["hoop"], LAME[0], .01), ("bore grows", v["grow"], LAME[1], .01)],
     "beam held and pushed at points": lambda v: [("sag (beam theory)", v["sag"], beam(), .005)],
     "round plate pushed at its middle": lambda v: [("sag (plate theory)", v["sag"], PLATE, .02)],
+    "smooth flow through a round pipe": lambda v: [("friction", smooth(v, math.pi * 25e-6)[0], 64, .002), ("heat transfer", smooth(v, math.pi * 25e-6)[1], 48 / 11, .003), ("warmed after 2 m", v["bulk"], 30 + 2 * 1000 * math.pi * .01 / (998 * 4182 * v["rate"]), 1e-4)],
+    "smooth flow through a square hole": lambda v: [("friction", smooth(v, 1e-4)[0], 56.91, .002), ("heat transfer", smooth(v, 1e-4)[1], 3.608, .003)],
+    "turbulent flow through a round pipe": lambda v: [("friction (Petukhov)", v["drop"] * .01 / (998 * (v["rate"] / (math.pi * 25e-6)) ** 2 / 2), handbook(v)[0], .04), ("heat transfer (Gnielinski)", v["h"] * .01 / .6, handbook(v)[1], .08)],
+    "pipe inside a pipe": lambda v: [("heat gained by the cold stream", v["cold"], TUBES, .003), ("same heat lost by the hot one", -v["hot"], v["cold"], 1e-5)],
+    "screw channel, sideways and through": lambda v: [("flow rate (series solution)", v["rate"], SCREW, .003), ("wall speed", v["across"], .1, 1e-3)],
     "two separate bodies": lambda v: [("heat A", v["qa"], 2, 1e-5), ("heat B", v["qb"], 8, 1e-5), ("twice the pull, twice the stretch", v["ub"] / v["ua"], 2, 1e-5)],
 }
 def gaps(b, axi=False):

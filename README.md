@@ -37,10 +37,18 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `sw.js` | Offline use, and the page headers that allow several cores |
 | `vendor/` | Unmodified engines. See `licences.html` |
 
+## Flow
+
+- **In the page**: inlets, outlets, moving walls, and warm fluid rising. Smooth flow only.
+- **Through the page**: fluid runs along a channel you see in cross-section, such as coolant in a drilled plate. Give its speed, flow rate or pressure drop. Turbulent flow is covered too, and the app works out which kind it is.
+- The two combine in one channel, for example when warm fluid also rises while it runs through.
+
+Through the page, the answer is for flow that has settled. Nearer the entry a real channel transfers more heat and loses more pressure; the app says how far that reaches. Turbulence uses a mixing-length model for smooth walls. In round pipes at Reynolds numbers from 10,000 to 30,000 it comes within about 5% of handbook friction and heat transfer. In a square channel it comes out up to 10% low, because it leaves out the weak swirls in the corners. Below 4,000 it is rougher, and the app warns.
+
 ## Speed
 
 - Equations are solved on up to eight cores. Browsers allow that only on an isolated page, so the first visit reloads once.
-- Studies, sweeps and mesh checks run several solves side by side on a computer, two at most on a phone.
+- Studies, sweeps and mesh checks run several solves side by side on a computer. A phone runs one at a time, with a limit on mesh size, because its browser closes pages that use much memory.
 - Coupled and flow problems are first solved on a coarse mesh. The real mesh starts from that answer and needs only a few steps.
 
 ## Tests
@@ -51,7 +59,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `python3 test/validate.py` | Published and closed-form answers, native NGSolve |
 | `node test/browser-bench.mjs` | The same answers inside Chromium |
 | `node test/points.mjs` | Placing points, loads and supports on points and corners, and that every arrow points the way the solver pushes |
-| `python3 test/systems.py` | Fifteen systems unlike the examples: several solids, several fluids, separate bodies. Known answers, and heat and force balances |
+| `python3 test/systems.py` | Twenty-one systems unlike the examples: several solids, several fluids, separate bodies, flow through the page. Known answers, and heat and force balances |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node (needs `ccx`) |
 
 The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The two browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
@@ -59,7 +67,8 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 ## Limits
 
 - Steady state only. No time stepping.
-- Laminar, incompressible flow. No turbulence, compressible flow or free surfaces.
+- Incompressible flow, and smooth (laminar) when it runs in the page. No rough walls, boiling or free surfaces.
+- Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
 - Elastic materials. No plasticity, contact or fatigue.
 - Flow and heat push on the structure, but the moving structure does not change the flow.
 - CalculiX is export only. It models a thin plate as a 3D slab, so an exported plate can show peaks a few percent different from the ones here. The gap shrinks with thinner plates and finer meshes.
