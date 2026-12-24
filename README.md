@@ -2,6 +2,8 @@
 
 Sketch a 2D part, add physics, solve it in the browser. Static files only: no server code, no build step, works offline after the first solve.
 
+Try it: https://jackhale98.github.io/multiplane/
+
 ## Run it
 
 Serve this folder with any static web server and open `index.html`:
