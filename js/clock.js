@@ -81,7 +81,7 @@ export class Strip {
       const read = a.read[id], { lo, hi, lim } = sc, T = 9, Y = q => T + (hi - q) / (hi - lo) * (H - B - T - 8); this.Y = Y;
       if (lo < 0 && hi > 0) g.append(el('path', { d: `M${x0} ${Math.round(Y(0)) + .5}H${W}`, class: 'g2' })); if (lim !== null && lim >= lo && lim <= hi) g.append(el('path', { d: `M${x0} ${Y(lim)}H${W}`, class: 'lm' }));
       let d = '', pen = false; s.v.forEach((q, i) => { if (!Number.isFinite(q)) { pen = false; return; } d += `${pen ? 'L' : 'M'}${X(C.times[i] / k).toFixed(1)} ${Y(q).toFixed(1)}`; pen = true; }); const cid = 'tape-cut'; g.append(el('clipPath', { id: cid }, el('rect', { x: x0 - 2, y: 0, width: W - x0 + 2, height: H - B })), el('path', { d, class: 'tr', 'clip-path': `url(#${cid})` })); if (['max', 'min', 'reach'].includes(p.when) && read?.t !== undefined && Number.isFinite(read.v)) { const x = X(read.t / k), y = Y(p.when === 'reach' ? value(p.level ?? '0', a.env) : read.v); if (Number.isFinite(y) && y > 0 && y < H - B) g.append(el('path', { d: `M${x} ${y - 5}l5 5l-5 5l-5 -5z`, class: 'dm' })); }
-      for (const [q, y] of [[hi, 12], [lo, H - B - 5]]) { g.append(el('text', { x: 6, y, class: 'yl' }, fmt(q, 3))); }
+      for (const [q, y] of [[hi, 12], [lo, H - B - 5]]) { g.append(el('text', { x: 6, y, class: 'yl' }, fmt(Math.abs(q) < 1e-9 * (hi - lo) ? 0 : q, 3))); }
     }
     t.querySelector('svg')?.remove(); t.prepend(g); t.append(this.ghost, this.cur); this.move();
   }

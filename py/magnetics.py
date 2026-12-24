@@ -33,9 +33,9 @@ def surround(job):
             if not straight(s): raise EngineError("mirror", "A mirror line must be a straight edge.", edges=[s["id"]])
             a, c = np.array(s["pts"][0], float), np.array(s["pts"][-1], float); d = (c - a) / np.linalg.norm(c - a); same = [L for L in lines if abs(side(L, a)[0]) < tol and abs(side(L, c)[0]) < tol]
             if same and same[0]["way"] == "axis": continue
-            if same and same[0]["way"] != b["way"]: raise EngineError("mirror", "Two different kinds of mirror are set on the same line. Keep one.", edges=[s["id"]])
+            if same and (same[0]["way"], same[0]["eway"]) != (b["way"], b.get("eway", "along")): raise EngineError("mirror", "Two different kinds of mirror are set on the same line. Keep one.", edges=[s["id"]])
             if same: same[0]["edges"].append(s["id"]); continue
-            lines.append(dict(p=a, d=d, way=b["way"], edges=[s["id"]]))
+            lines.append(dict(p=a, d=d, way=b["way"], eway=b.get("eway", "along"), edges=[s["id"]]))
     for L in lines:      # the part lies on the left of every line
         v = side(L, P)
         if v.max() > tol and v.min() < -tol: raise EngineError("mirror", "The part lies on both sides of the mirror line. Draw only one side of it.", edges=L.get("edges"))
@@ -96,9 +96,9 @@ def gaps(job, sp):
 
 
 CORNER = 5.0
-def corners(job, h):
+def corners(job, h, own=None):
     """Corners of iron and magnets that stick out into the air, as (point, triangle size). The field is sharpest there, and much of the force sits there."""
-    dom = job["domains"]; pm = (job.get("magnetics") or {}).get("magnets", {}); own = lambda k: bool(k) and (dom[k - 1]["id"] in pm or bool(dom[k - 1]["mat"].get("bh")) or dom[k - 1]["mat"].get("mur") not in (None, 1, 1.0)); at = {}
+    dom = job["domains"]; pm = (job.get("magnetics") or {}).get("magnets", {}); own = own or (lambda k: bool(k) and (dom[k - 1]["id"] in pm or bool(dom[k - 1]["mat"].get("bh")) or dom[k - 1]["mat"].get("mur") not in (None, 1, 1.0))); at = {}
     for s in job["segs"]:
         p = [np.array(q, float) for q in s["pts"]]
         if own(s["left"]) == own(s["right"]): continue
@@ -403,10 +403,12 @@ class Field:
         if self.a is None: return self.Kf.mat
         self.slope.Assemble(); self.slope.mat.AsVector().data += self.Kf.mat.AsVector(); return self.slope.mat
 
+    def adrift(self): return self.loose      # is there current that comes back only far outside the drawing?
+
     def stored(self):
         """Energy in the field: what the drawing and the air around it hold, and what the rest of space does."""
         r = self.r
-        if self.loose: raise EngineError("probe", "The current doesn't come back within the drawing, so the stored energy has no limit. Add the return side of the coil.")
+        if self.adrift(): raise EngineError("probe", "The current doesn't come back within the drawing, so the stored energy has no limit. Add the return side of the coil.")
         if any(self.outside): raise EngineError("probe", "With a field from outside, the stored energy has no limit.")
         depth = 2 * math.pi * x if r.axi else r.job["thickness"] * MM; return float(Integrate(self.w * r.w * dx(definedon=self.near), r.mesh) + .5 * Integrate(self.ring(self.A, self.A) * depth * dx(definedon=self.far, bonus_intorder=4), r.mesh))
 
@@ -509,8 +511,8 @@ class Field:
     def report(self):
         r = self.r; mesh = r.mesh; o = dict(coils=self.coil_data(), bodies=[]); regs = list(r.dom)
         for g in self.bodies(): c = self.centre(g); F = self.pull(g, c); o["bodies"].append(dict(regions=g, at=c, Fx=F[0], Fy=F[1], torque=F[2]))
-        ax = 1 if r.axi else 0; F = np.array([[b["Fx"], b["Fy"]] for b in o["bodies"]]).reshape(-1, 2)[:, ax:]; free = len(F) > 1 and not any(self.outside) and not self.loose and all(L["way"] == "axis" for L in self.space["lines"]); o["balance"] = float(np.linalg.norm(F.sum(0)) / max(np.linalg.norm(F, axis=1).max(), .05 * abs(self.stored()) / (self.space["R1"] * MM), 1e-300)) if free else None      # what the parts do to each other has to cancel
-        o["space"] = dict(c=[float(q) for q in self.space["c"]], R1=self.space["R1"]); o["stored"] = None if self.loose or any(self.outside) else self.stored(); o["net"] = self.net if self.loose else 0.0; o["mirrors"] = [L["way"] for L in self.space["lines"] if L["way"] != "axis"]; at = lambda d: np.flatnonzero(np.repeat(r.elreg == regs.index(d), 6))
+        ax = 1 if r.axi else 0; F = np.array([[b["Fx"], b["Fy"]] for b in o["bodies"]]).reshape(-1, 2)[:, ax:]; free = len(F) > 1 and not any(self.outside) and not self.adrift() and all(L["way"] == "axis" for L in self.space["lines"]); o["balance"] = float(np.linalg.norm(F.sum(0)) / max(np.linalg.norm(F, axis=1).max(), .05 * abs(self.stored()) / (self.space["R1"] * MM), 1e-300)) if free else None      # what the parts do to each other has to cancel
+        o["space"] = dict(c=[float(q) for q in self.space["c"]], R1=self.space["R1"]); o["stored"] = None if self.adrift() or any(self.outside) else self.stored(); o["net"] = self.net if self.loose else 0.0; o["mirrors"] = [L["way"] for L in self.space["lines"] if L["way"] != "axis"]; at = lambda d: np.flatnonzero(np.repeat(r.elreg == regs.index(d), 6))
         o["gap"] = self.space.get("gap"); share = lambda d, q, top: float((r.arr[q][at(d)].reshape(-1, 6).mean(1) > top) @ self.size(d) / self.size(d).sum())
         o["iron"] = [dict(region=d, top=float(r.arr["B"][at(d)].max()), data=self.full[d], over=share(d, "B", self.full[d])) for d in self.curves]; o["magnets"] = []
         for d in self.pm:

@@ -105,13 +105,13 @@ class Fields:
     def size(self, n): return max(self.seen[n], self.floor[n])
 
     def ready(self, u, t):      # the field of alternating currents feels the temperature at the start of every step
-        sw = self.r.swing; self.r.clock.set(t); hold = self.vec.copy(); self.vec[:] = u; sw.heed(); self.vec[:] = hold; sw.meet(); sw.check()
+        sw = self.r.partners; self.r.clock.set(t); hold = self.vec.copy(); self.vec[:] = u; [q.heed() for q in sw]; self.vec[:] = hold; [(q.meet(), q.check()) for q in sw]
 
     def mine(self): return self.S.slow or engine.DirectSolver.last is self.S
 
     def load(self, t):      # everything that depends on time but not on the solution
         r = self.r; r.clock.set(t)
-        if r.swing: r.swing.meet()
+        for q in r.partners: q.meet()
         if self.loads is not None: self.loads.Apply(self.nil, self.lv)
         if self.dirich is None or self.timed: self.dirich = self.bounds()[~self.free]
 
@@ -153,7 +153,7 @@ class Fields:
         return o / r.clock.tol
 
     def run(self, start):
-        c = self.r.clock; self.begin(start); self.near = min(1e-3, .05 * c.tol); c.log = self.r.log; t, X, dX = march(c, start, self.stage, self.judge, "at", alg=self.alg, ready=self.ready if self.r.swing else None); self.r.steps += self.tick; c.info["at"]["matrices"] = self.made; return t, X, dX
+        c = self.r.clock; self.begin(start); self.near = min(1e-3, .05 * c.tol); c.log = self.r.log; t, X, dX = march(c, start, self.stage, self.judge, "at", alg=self.alg, ready=self.ready if self.r.partners else None); self.r.steps += self.tick; c.info["at"]["matrices"] = self.made; return t, X, dX
 
 
 class Solid:
@@ -236,15 +236,19 @@ def moves(a): return uses(a, "t") if isinstance(a, list) and a and isinstance(a[
 
 def story(r):
     """Solve a job over time: every physics from start to end, then the results at each kept moment."""
-    job, on = r.job, r.on; c = r.clock = Clock(job["time"]); c.log = r.log; r.G = {}; r.mag = None; mg = None; base = job.get("sources", []); some = any(on[k] for k in ("heat", "electric", "flow", "axial")); m = None
-    if moves([job["bcs"], job.get("sources"), job.get("magnetics"), job.get("omega")]): c.hmax = min(c.hmax, 2 * c.end / c.count)      # something keeps changing: never step over it
+    job, on = r.job, r.on; c = r.clock = Clock(job["time"]); c.log = r.log; r.G = {}; r.mag = r.est = None; mg = es = None; more = []; base = job.get("sources", []); some = any(on[k] for k in ("heat", "electric", "flow", "axial")); m = None
+    if moves([job["bcs"], job.get("sources"), job.get("magnetics"), job.get("electrostatics"), job.get("omega")]): c.hmax = min(c.hmax, 2 * c.end / c.count)      # something keeps changing: never step over it
     if on["magnetic"]:
         import magnetics; mg = magnetics.of(r)
-        if mg.ac: r.log("solving the alternating field"); r.swing = mg; c.set(0); mg.begin()
+        if mg.ac: r.log("solving the alternating field"); r.partners.append(mg); c.set(0); mg.begin()
         if mg.remembers(): mg.march(); r.G.pop("A", None)
-        if on["heat"]: job = r.job = {**job, "sources": [*base, *mg.heat(), *getattr(mg, "warmth", [])]}
+        if on["heat"]: more += [*mg.heat(), *getattr(mg, "warmth", [])]
+    if on["static"]:
+        import charges; es = charges.Static(r)
+        if es.heats(): r.log("solving the electric field"); r.partners.append(es); c.set(0); es.solve(); more += es.heat()
+    if more: job = r.job = {**job, "sources": [*base, *more]}
     if some: r.solve_fields(); m = r.march
-    times = c.times; n = len(times); r.mag = mg
+    times = c.times; n = len(times); r.mag, r.est = mg, es
     if mg and "A" not in r.G and hasattr(mg, "A"): r.G["A"] = mg.A
     for par, _ in (r.p0.values() if on["flow"] else ()): par.Set(0.0)
     if "T" in r.G and m: gain = GridFunction(r._gX.space); r.gain = gain.components[m["names"].index("T")] if len(m["names"]) > 1 else gain
@@ -252,11 +256,12 @@ def story(r):
         r.__dict__.pop("_vr", None); c.set(times[i])
         if m: flows(i, True, None)
         if mg: mg.recall(i) if hasattr(mg, "track") else mg.solve()
+        if es: es.solve()
     def moving():
         extra = {}
-        if on["flow"] or mg:
+        if on["flow"] or mg or es:
             F = []
-            for i in range(n): pieces(i); F.append((r.fluid_load() if on["flow"] else 0) + (mg.load(r.V) if mg else 0))
+            for i in range(n): pieces(i); F.append((r.fluid_load() if on["flow"] else 0) + (mg.load(r.V) if mg else 0) + (es.load(r.V) if es else 0))
             extra["now"] = np.zeros(r.V.ndof); c.follow(times, F, extra["now"])
         if "T" in r.G: g = m["names"].index("T"); s_ = r.rng["T"]; c.follow(times, [q[s_] for q in m["X"]], r.G["T"].vec.FV().NumPy())
         s = Solid(r, extra); s.run(); c.led = [q for q in c.led if q[2] is not extra.get("now") and not ("T" in r.G and q[1][0].size == r.G["T"].vec.size and q is c.led[-1])]; return s
@@ -264,6 +269,7 @@ def story(r):
         c.set(times[i]); r.__dict__.pop("_vr", None); r.__dict__.pop("_ch", None)
         if m: flows(i, first, X)
         if mg: mg.recall(i) if hasattr(mg, "track") else mg.solve()
+        if es: es.solve()
         if on["structure"]: shape(i)
         t = time.time()
         if first or r.beam: r.recover(); r.sample()
@@ -284,10 +290,10 @@ def story(r):
         if "T" in r.G: gain.vec.data = v
     solid = None
     if on["structure"] and not r.beam:
-        c.set(0); (m or mg) and pieces(0); r.solve_structure()
+        c.set(0); (m or mg or es) and pieces(0); r.solve_structure()
         if c.inertia: solid = moving()
     last = n - 1; show(last, True); near = np.repeat(r.elreg > -2, 6); at = np.flatnonzero(near); P = r.P[at]; key = np.round(P / (r.tolp * 3)).astype(np.int64); key -= key.min(0); _, one, back = np.unique((key[:, 0] * (key[:, 1].max() + 1) + key[:, 1]) * (len(r.dom) + 2) + np.repeat(r.elreg, 6)[at] + 1, return_index=True, return_inverse=True)
-    names = [k for k in r.arr if k not in ("x", "y", "region")]; lean = bool(job.get("lean")); kept = {k: np.empty((n, len(at) if k in RAW else len(one)), np.float32) for k in (("svm",) if lean else names) if k in names}; span = {}; series = {p["id"]: dict(v=[None] * n, at=[None] * n) for p in job["probes"]}; books = [None] * n; pulls = [None] * n; free = mg.bodies() if mg else []; spots_ = [mg.centre(g) for g in free]
+    names = [k for k in r.arr if k not in ("x", "y", "region")]; lean = bool(job.get("lean")); kept = {k: np.empty((n, len(at) if k in RAW else len(one)), np.float32) for k in (("svm",) if lean else names) if k in names}; span = {}; series = {p["id"]: dict(v=[None] * n, at=[None] * n) for p in job["probes"]}; books = [None] * n; pulls = [None] * n; drags = [None] * n; free = mg.bodies() if mg else []; spots_ = [mg.centre(g) for g in free]; loose = es.bodies() if es else []; spots2 = [es.centre(g) for g in loose]; wired = [None] * n
     for i in [last, *range(last)]:
         if i != last: show(i)
         c.log(f"results {i + 1} of {n}")
@@ -301,15 +307,16 @@ def story(r):
         for q in got:
             s = series[q["id"]]; s["v"][i] = q.get("value"); s["at"][i] = q.get("at")
             if "error" in q: s["error"] = q["error"]
-        books[i] = r.balance(); pulls[i] = [[float(q) for q in mg.pull(g, c_)] for g, c_ in zip(free, spots_)]; r.tick("measure", t)
+        books[i] = r.balance(); pulls[i] = [[float(q) for q in mg.pull(g, c_)] for g, c_ in zip(free, spots_)]; drags[i] = [[float(q) for q in es.pull(g, c_)] for g, c_ in zip(loose, spots2)]; wired[i] = [[e.get("U"), e.get("Q")] for e in es.electrodes()[0]] if es else None; r.tick("measure", t)
     peak = int(np.nanargmax([np.nanmax(q) for q in kept["svm"]])) if "svm" in kept else last
     if n > 1: show(peak)
     spots = r.hotspots(); show(last); t = time.time(); T = r.P.reshape(-1, 6, 2)[:, :3][r.elreg > -2]; e = np.linalg.norm(T - np.roll(T, 1, 1), axis=2); a = np.abs((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1]) - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1])) / 2; ql = 4 * math.sqrt(3) * a / (e ** 2).sum(1)
     if mg: r.meta["magnetic"] = mg.report() | {"pulls": pulls}
-    dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0) + r.meta.get("dofsM", 0)
+    if es: r.meta["static"] = es.report() | {"pulls": drags, "wired": wired}
+    dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0) + r.meta.get("dofsM", 0) + r.meta.get("dofsE", 0)
     r.meta.update(probes=[{"id": k, **({"value": s["v"][last], "at": s["at"][last]} if s["v"][last] is not None else {"error": s.get("error", "This has no value here.")})} for k, s in series.items()], series=series, err=r.err, adapt=[{"dofs": dofs, "err": dict(r.err)}], elements=int((r.elreg > -2).sum()), quality={"min": float(ql.min()), "mean": float(ql.mean())}, hotspots=spots, balance=books[last], ranges=span, warn=r.warn)
     r.meta["clock"] = dict(times=[float(q) for q in times], end=c.end, stops=c.stops, peak=peak, runs=c.info, balances=books, tol=c.tol); r.tick("post", t); r.meta["time"] = {k: round(v, 3) for k, v in r.time.items()}; r.meta["seconds"] = round(time.time() - r.t0, 3)
     if job.get("ccx"): r.meta["ccx"] = r.ccx_deck()
     if lean: return {"meta": r.meta, "arrays": {}, "run": r}
-    out = {k: (v[at].astype(np.float32) if k != "region" else v[v > -2]) for k, v in r.arr.items()}; r.arr = out if r.mag else r.arr
+    out = {k: (v[at].astype(np.float32) if k != "region" else v[v > -2]) for k, v in r.arr.items()}; r.arr = out if r.open else r.arr
     return {"meta": r.meta, "arrays": out | {"~" + k: q.reshape(-1) for k, q in kept.items()} | {"~map": back.astype(np.int32).reshape(-1)}, "run": r}

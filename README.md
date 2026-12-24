@@ -33,7 +33,8 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `js/studies.js`, `js/pool.js`, `js/worker.js` | Sweeps, optimisation, mesh check; parallel solver workers |
 | `js/view.js`, `js/field.js`, `js/plot.js`, `js/ui.js` | Drawing, result colours, charts, panels |
 | `py/engine.py` | The physics, written for NGSolve |
-| `py/magnetics.py` | Magnetic fields, and the open space around the part |
+| `py/magnetics.py`, `py/swing.py` | Magnetic fields, the open space around the part, and alternating currents |
+| `py/charges.py`, `js/statics.js`, `js/lines.js` | Electric fields of electrodes and charge, their panels, and their field lines |
 | `py/march.py`, `js/time.js`, `js/clock.js` | Steps through time, how a load varies, and the time bar |
 | `py/plates.py`, `js/sheet.js`, `js/tilt.js` | Plates that bend out of the page, and the tilted view of them |
 | `py/modes.py`, `js/shapes.js` | Natural frequencies and buckling, and how they are named and drawn |
@@ -56,7 +57,7 @@ Choose the shape **Bending plate** for a cover, a panel or a circuit board. The 
 - **Loads**: pressure on a face, a force or a movement out of the page, a bending moment along an edge, gravity in any direction, and a front that is warmer than the back.
 - **Supports**: fixed, resting (stays at its height but may tilt), a mirror line, or a soft backing under a whole region.
 - **Regions** can have their own thickness, carry extra mass such as components, and lose heat through their faces.
-- **Results** are shown at an angle or flat, with stress on the front and the back, bending moments, frequencies, buckling and change over time. All other physics except magnetics works on it too.
+- **Results** are shown at an angle or flat, with stress on the front and the back, bending moments, frequencies, buckling and change over time. All other physics except magnetics and electrostatics works on it too.
 
 The plate model includes shear through the thickness, so it holds from thin sheets to parts about four times as wide as they are thick. Switch **Large movement** on once it bends by more than about half its thickness; the app says when. Regions of different thickness share the same middle plane, so a thicker one stands out equally on both faces. A stiffener on one side only is stiffer than that.
 
@@ -102,6 +103,20 @@ Checked against closed-form answers for solid bars and bars in a field, and agai
 
 Solid steel that saturates needs more care: its currents come in bursts, and one smooth swing misses them. The heat would come out a tenth low in a thick bar and more than half too low in a thin tube. There, the solver follows a few real swings step by step and takes the heat and forces from those. That agrees with runs that follow every swing within 1% for thick bars and 2% for thin tubes. *Even wave* in Set up switches it off when speed matters more.
 
+## Electrostatics
+
+For anything that sits at a voltage or holds charge: cables, bushings, sensors, capacitors, micro switches. It works for the same shapes as magnetics, together with every other physics, and the space around the part is added for you.
+
+- **Electrodes**: set the voltage of a piece of metal, or its charge. An edge can be an electrode too, for foil, printed tracks and screens too thin to draw. Metal you leave alone floats and takes the voltage the field gives it.
+- **Charge**: inside an insulator or on its surface, in all or per volume and area.
+- **Insulators**: permittivity, loss factor and breakdown strength come with each material.
+- **Alternating voltages**: rms, each with its own phase, next to steady ones if you like. Insulators with a loss factor warm up.
+- **Mirror lines** and a **field from outside** work as they do in magnetics.
+
+Results are the field with its field lines and lines of equal voltage, the charge, capacitance and charging current of each electrode, the capacitance between them, stored energy, the force on each separate part, and how much of its breakdown strength each insulator uses. The pull goes into the stress and into the CalculiX export. At a sharp edge of metal the field has no finite value, and the app says so. Below 327 V air can't break down however small the gap, and that is allowed for.
+
+Checked against closed-form answers for cables, parallel wires, spheres, insulators and metal in a field, floating metal and alternating voltages. Charge, capacitance and energy mostly come within 0.1%, the highest field at a surface and small forces within 1.5%. A bushing with sheds and a loose metal ring was also solved in GetDP, an independent program: charges and voltages agree within 0.4%, and the field beside a shed within 1%. A cable that carries a current and a voltage at once gives the exact temperature within 0.01%.
+
 ## Change over time
 
 Choose *Over time* in Set up, say how long to follow it, and choose how each load changes: it ramps, is on for a while, goes on and off, swings back and forth, or follows a table you paste. A formula can also use `t`, the time in seconds.
@@ -109,6 +124,7 @@ Choose *Over time* in Set up, say how long to follow it, and choose how each loa
 - **Heat**: how fast a part warms up and cools down, with heat capacity, moving fluid and radiation.
 - **Flow**: starting, stopping and swirling flow in the page.
 - **Stress**: follows the temperature, the flow and the magnetic pull at every moment. Switch mass on and the part also swings and rings, with damping you choose.
+- **Electrostatics**: voltages and charge that change. The field follows at once, and the pull goes into the movement.
 - **Electric and magnetic**: currents that a changing field drives through solid metal, the push and heat they make, and coils fed with a voltage.
 
 Each physics starts from rest or from its settled state. The result is a time bar you can play or drag, a chart of every measurement, and one figure for the whole run, such as the highest value and when it came. The solver chooses its own time steps and lands on every switch. The mesh check also repeats the run with shorter steps.
@@ -137,6 +153,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/magnets.py` | Magnetics: textbook answers, mirror lines, heat and stress from a coil, and the same magnet in GetDP (needs `getdp`). Add part of a group's name to run only that |
 | `python3 test/overtime.py` | Change over time: textbook answers, runs that must settle to the steady answer, and induced currents in GetDP (needs `getdp`). The swirl test takes two minutes. Add part of a test's name to run only that |
 | `python3 test/swings.py` | Alternating currents: closed-form answers, and runs that follow every swing. Add part of a test's name to run only that |
+| `python3 test/statics.py` | Electrostatics: textbook answers, a current and a voltage at once, and a bushing in GetDP (needs `getdp`). Add part of a test's name to run only that |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`) |
 
 The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The two browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
@@ -145,9 +162,10 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 
 - Over time: flow through the page is settled from the start and doesn't change; the part around it warms and cools. Beams, frequencies and buckling have no time in them.
 - Magnetics: no iron loss from laminations, steel doesn't lose its magnetism when very hot (above about 770 °C for plain steel), and nothing that moves through the field. Iron keeps no magnetism of its own, and magnets are taken as linear. A flat part is treated as a slice of a long one, so the field that spreads at its two faces is left out. Current from the electric physics makes no magnetic field; use a coil.
+- Electrostatics: metal is a perfect conductor and insulators don't leak, so charge doesn't creep through or along them over time. Forces belong to the shape as drawn: when parts move a good part of the gap between them, the real pull is larger, and the app says so. Sparks and corona are not modelled.
 - Incompressible flow, and smooth (laminar) when it runs in the page. No rough walls, boiling or free surfaces.
 - Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
-- Plates are flat to begin with: no curved shells, folds or one-sided ribs. Magnetics doesn't work on them.
+- Plates are flat to begin with: no curved shells, folds or one-sided ribs. Magnetics and electrostatics don't work on them.
 - Frequencies and buckling: round parts that go oval are not covered. A beam has the same section and bending moment all along, no twisting load, and doesn't bend under its own weight. Fluid pressure is not passed to it.
 - Elastic materials. No plasticity, contact or fatigue.
 - Flow and heat push on the structure, but the moving structure does not change the flow.

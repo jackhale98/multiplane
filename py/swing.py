@@ -516,8 +516,12 @@ class Swing(Field):
         if self.k is not None: return super().lorentz(ids, at)
         D = self.r.mats(ids); w = self.r.w * self.turn; axi = self.r.axi; S = lambda i: .5 * sum(j * b[i] for j, b in zip(self.Jall_, self.Bc)); fx, fy = -S(1), S(0); I = lambda c: float(Integrate(c * w * dx(definedon=D), self.r.mesh)); return np.array([0.0 if axi else I(fx), I(fy), 0.0 if axi else I((x - at[0] * MM) * fy - (y - at[1] * MM) * fx)])
 
+    def adrift(self):      # coils that are each other's return side, such as three phases, add up to nothing at every moment
+        if not self.loose: return False
+        q = np.array([self.nets[c["id"]] * np.asarray(self.I[i], float) for i, c in enumerate(self.coils)]); return bool(np.abs(q.sum(0)).max() > 1e-6 * max(np.abs(q).sum(0).max(), 1e-300))
+
     def stored(self):
-        r = self.r; super().stored() if self.loose or any(self.out_.ravel()) else None
+        r = self.r; super().stored() if self.adrift() or any(self.out_.ravel()) else None
         depth = 2 * math.pi * x if r.axi else r.job["thickness"] * MM; o = float(Integrate(self.wc * r.w * dx(definedon=self.plain), r.mesh) + .25 * sum(Integrate(self.ring(c, c) * depth * dx(definedon=self.far, bonus_intorder=4), r.mesh) for c in self.C))
         return o + (float(Integrate(self.means()[3] * r.w * self.q, r.mesh)) if self.curves else 0.0)
 
