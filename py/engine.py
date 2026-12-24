@@ -22,7 +22,7 @@ SB = 5.670374419e-8
 
 TURN = 2300.0    # Reynolds number above which flow along a channel counts as turbulent
 CHANNEL = {"tflow": "flow", "tdrop": "drop", "twarm": "warm", "theat": "heat", "thtc": "h", "tre": "Re", "tbulk": "bulk"}      # measurements of a whole channel
-MAGNETIC = ("mFx", "mFy", "mTq", "mlink", "mind", "mres", "mloss", "mstored", "meddy", "mcur", "mvolt")      # measurements that belong to magnetics.py
+MAGNETIC = ("mFx", "mFy", "mTq", "mlink", "mind", "mres", "mloss", "mstored", "meddy", "mcur", "mvolt", "mFxp", "mFyp", "mTqp", "mpow", "mpf", "mimp")      # measurements that belong to magnetics.py
 GD = 0.02        # strength of the grad-div term, in units of density x speed x channel size
 class EngineError(Exception):
     def __init__(self, code, msg, **where):
@@ -235,7 +235,7 @@ class Smooth:
 class Run:
     def __init__(self, job, log=lambda *a: None):
         self.job, self.log, self.t0, self.time = job, log, time.time(), {}; self.clock = None; self.smooth = []; self.brisk = 0.0; self.frozen = False; self.still = None; self.rate = None; self.mp = None      # frozen: one moment of a longer story
-        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0
+        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0; self.swing = None
         self.dom = {d["id"]: d for d in job["domains"]}
         ph = job["physics"]
         kind = lambda k: [d["id"] for d in job["domains"] if d["mat"]["kind"] == k]
@@ -262,7 +262,7 @@ class Run:
         on = self.on; go = {r for q in self.job.get("through", []) for r in q["regions"]} if on["flow"] else set(); swirl = on["heat"] and any(self.job.get("gravity", (0, 0)))
         per = {d: 2 * bool(on["heat"]) + 2 * (d in self.conductors) + 2 * (d in go) + 4.5 * bool(on["flow"] and d in self.fluids and (d not in go or swirl)) + (21 if self.plate else 4) * bool(on["structure"] and d in self.solids) for d in self.dom}
         if self.beam: per = {d: v + 10 * (d in self.solids) for d, v in per.items()}
-        return sum(per.get(e.mat, 0) + 4.5 * bool(on["magnetic"]) for e in self.mesh.Elements(VOL))
+        return sum(per.get(e.mat, 0) + 4.5 * bool(on["magnetic"]) * (2 if (self.job.get("magnetics") or {}).get("swing") else 1) for e in self.mesh.Elements(VOL))
 
     # helpers -------------------------------------------------------------
     def bcs(self, kind): return [b for b in self.job["bcs"] if b["kind"] == kind and b["edges"]]
@@ -662,11 +662,17 @@ class Run:
             for k, (par, lvl) in (self.p0.items() if on["flow"] else ()): vec[rng["p"].start + self.pdofs[k]] += lvl
             for g in self.streams if on["flow"] else ():        # sealed: the average pressure is the one it was filled at, taken as zero
                 if not self.touching(g, "outlet"): D = self.mats(g); vec[rng["p"].start + self.pdofs[g[0]]] -= Integrate(G["p"] * w * dx(definedon=D), mesh) / Integrate(w * dx(definedon=D), mesh)
+        def joined():      # heat and an alternating field act on each other through the materials: in turns, until neither moves
+            hist = steady(); sw = self.swing if on["heat"] and not self.coarse else None
+            for _ in range(40):
+                if not sw or not sw.follow(): return hist
+                self.log("field and temperature in turns"); hist = newton(maxit, tol)
+            raise EngineError("diverged", "The field and the temperature don't settle on a steady state. Follow the warm-up over time instead.")
         self.meta["dofs"] = int(free.sum()); done = lambda: self.meta.update(residual=S.worst, compiled=not S.slow, fill=S.fill)
         if clock:
             import march; warm = clock.settled.get("heat"); lam.Set(1.0)
             if kept and warm: self.already(gf)
-            elif warm: steady()
+            elif warm: joined()
             else:
                 if on["heat"]: tv = G["T"].vec.FV().NumPy(); tv[:] = 0; tv[:nv][np.array(list(spaces[names.index("T")].GetDofs(self.mats(list(self.dom)))), bool)[:nv]] = float(self.job.get("Tref", 20))
                 if on["flow"]: uv = G["u"].vec.FV().NumPy(); uv[:] = 0
@@ -697,7 +703,7 @@ class Run:
             if loads is not None: ld = BilinearForm(X); ld += none; ld += loads
             run = march.Fields(self, gf=gf, rng=rng, names=names, free=free, S=S, a=a if live or warmcp else None, fix=fix, loads=ld, ml=ml, mh=mh, hotmass=warmcp or bool(on["flow"] and on["heat"] and (not kept or hot(self.planar, "k"))), old=old, ih=ih, bounds=bounds, timed=any(uses(b.get(k), "t") for b in self.job["bcs"] if b["kind"] in ("temperature", "voltage", "inlet", "movingwall") for k in b), floor=floor)
             t_, X_, dX_ = run.run(vec.copy()); done(); self.march = dict(t=t_, X=X_, rate=dX_, mass=mh, hot=run.hotmass, level=level, vec=vec, names=names, first=clock.first); return
-        hist = steady(); level()
+        hist = joined(); level()
         for par, _ in (self.p0.values() if on["flow"] else ()): par.Set(0.0)
         self.meta["newton"] = [float(h) for h in hist]; done()
 
@@ -705,7 +711,8 @@ class Run:
         """The same problem on a much coarser mesh. The slow approach to a strongly nonlinear solution
         happens there, and the real mesh only needs the last few steps. False if that fails: then it starts from nothing."""
         try:
-            r = Run({**self.job, "physics": {**self.job["physics"], "magnetic": False}, "solver": {**self.job.get("solver", {}), "tol": 1e-4}, "mesh": {**self.job["mesh"], "scale": COARSER * self.job["mesh"].get("scale", 1.0)}}); r.coarse = True; r.clock = self.clock; r.mesh = build_mesh(r.job, r.job["mesh"]["scale"])
+            flat = [q if not q.get("eddy") else dict(region=q["region"], P=float(Integrate(self.expr(q["Q"], CF(float(self.job.get("Tref", 20)))) * self.w * dx(definedon=self.mats([q["region"]])), self.mesh))) for q in self.job.get("sources", [])]      # a heat that is known point by point only fits its own mesh
+            r = Run({**self.job, "sources": flat, "physics": {**self.job["physics"], "magnetic": False}, "solver": {**self.job.get("solver", {}), "tol": 1e-4}, "mesh": {**self.job["mesh"], "scale": COARSER * self.job["mesh"].get("scale", 1.0)}}); r.coarse = True; r.clock = self.clock; r.mesh = build_mesh(r.job, r.job["mesh"]["scale"])
             r.w, r.we = self.w, self.we; r.G = {}; r.tolp = self.tolp; r.solve_fields(); return r
         except Exception: return False      # whatever is wrong shows up again, with its proper message, on the real mesh
 
@@ -1013,10 +1020,13 @@ class Run:
         if self.on["electric"]:
             C = self.mats(self.conductors); J = -self.prop("sigma", self.G.get("T")) * grad(self.G["V"]); self.R["J"] = project(J, 2, self.conductors)
         if self.mag:
-            m = self.mag; B = m.B; groups = {}
-            for d in self.dom: groups.setdefault(json.dumps([self.dom[d]["mat"], m.magnets.get(d), m.J.get(d, 0) != 0, d in m.eddy], sort_keys=True), []).append(d)
-            r = [(q, self.smoothed(q, 2, B)) for q in [*groups.values(), ["~air"]]]; r = [mesh.MaterialCF({d: g[i] for ids, g in r for d in ids}, default=0) for i in (0, 1)]; self.R["B"] = r
-            form = lambda a, b: (a * a + b * b) * w * dx(definedon=m.near); et = np.array(Integrate(form(r[0] - B[0], r[1] - B[1]), mesh, element_wise=True)); tot = Integrate(form(r[0], r[1]), mesh); self.err["magnetic"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
+            m = self.mag; groups = {}; parts = m.Bc if m.ac else [m.B]
+            for d in self.dom: groups.setdefault(json.dumps([self.dom[d]["mat"], m.magnets.get(d), d in m.J if m.ac else m.J.get(d, 0) != 0, d in m.eddy], sort_keys=True), []).append(d)
+            form = lambda a, b: (a * a + b * b) * w * dx(definedon=m.near); et = tot = 0; Rb = []
+            for B in parts:
+                r = [(q, self.smoothed(q, 2, B)) for q in [*groups.values(), ["~air"]]]; r = [mesh.MaterialCF({d: g[i] for ids, g in r for d in ids}, default=0) for i in (0, 1)]; Rb.append(r)
+                et = et + np.array(Integrate(form(r[0] - B[0], r[1] - B[1]), mesh, element_wise=True)); tot = tot + Integrate(form(r[0], r[1]), mesh)
+            self.R["B"] = Rb; self.err["magnetic"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
 
     def fields(self):
         """Display/probe fields: name -> (CoefficientFunction, regions it exists in)."""
@@ -1037,8 +1047,9 @@ class Run:
                      ux=(d[0], S), uy=(d[1], S), umag=(sqrt(d[0] ** 2 + d[1] ** 2 + 1e-300), S))
             Y = [i for i in S if self.dom[i]["mat"].get("yield")]
             if Y: F["sf"] = (self.prop("yield", None, 0) / (vm + 1.0), Y)
-        if self.mag:      # None: everywhere, the air around the part included
-            m = self.mag; bx, by = self.R["B"]; F.update(B=(sqrt(bx * bx + by * by + 1e-24), None), Bx=(bx, None), By=(by, None), H=(Norm(m.H), None), flux=(m.flux, None))
+        if self.mag and self.mag.ac: F.update(self.mag.views(self.R["B"]))
+        elif self.mag:      # None: everywhere, the air around the part included
+            m = self.mag; bx, by = self.R["B"][0]; F.update(B=(sqrt(bx * bx + by * by + 1e-24), None), Bx=(bx, None), By=(by, None), H=(Norm(m.H), None), flux=(m.flux, None))
             if m.soft: F["mur"] = (m.mur, m.soft)
             if m.J or m.eddy: F["Jc"] = (IfPos(m.Jall, m.Jall, -m.Jall), [d for d in self.dom if d in m.J or d in m.eddy])
             have, cf = m.demag()
@@ -1124,7 +1135,7 @@ class Run:
             if q not in self.F: raise EngineError("probe", "That quantity isn't being solved for.")
             X, Y = p["x"] * MM, p["y"] * MM; cf, regs = self.F[q]
             if self.mag and q in ("B", "Bx", "By", "H") and math.hypot(p["x"] - self.mag.space["c"][0], p["y"] - self.mag.space["c"][1]) > .995 * self.mag.space["R1"]:
-                b = self.mag.beyond((p["x"], p["y"])); n = float(np.hypot(*b)); return {"value": {"B": n, "Bx": float(b[0]), "By": float(b[1]), "H": n / (4e-7 * math.pi)}[q], "at": [p["x"], p["y"]]}
+                b = self.mag.beyond((p["x"], p["y"])); b, n = b if self.mag.ac else (b, float(np.hypot(*b))); return {"value": {"B": n, "Bx": float(b[0]), "By": float(b[1]), "H": n / (4e-7 * math.pi)}[q], "at": [p["x"], p["y"]]}
             try: mip = self.mesh(X, Y)
             except Exception: raise EngineError("probe", "This point is outside the model.")
             ids = [d["id"] for d in self.job["domains"]]; i = self.elreg[mip.nr]
@@ -1347,12 +1358,13 @@ def solve(job, log=lambda *a: None):
         return march.story(r)
     for k in range(passes + 1):
         r.G = {}; r.__dict__.pop("_vr", None); log("solving coupled fields" if any(r.on[a] for a in ("electric", "heat", "flow", "axial")) else "solving")
-        r.mag = None
+        r.mag = r.swing = None
         if r.on["magnetic"]:
-            import magnetics; r.mag = magnetics.Field(r)
+            import magnetics; r.mag = magnetics.of(r)
+            if r.mag.ac: log("solving the alternating field"); r.swing = r.mag; r.mag.begin()
             if r.on["heat"]: job = r.job = {**job, "sources": [*base, *r.mag.heat()]}
         r.solve_fields()
-        if r.mag: log("solving the magnetic field"); r.mag.solve()
+        if r.mag: log("solving the magnetic field") if not r.swing else None; r.mag.solve()
         want = r.on["structure"] and (job.get("modes") or {}); want = want if want and (want.get("freq") or want.get("buckling")) else None
         if r.on["structure"]:
             log("solving structure"); r.solve_structure()

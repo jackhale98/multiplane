@@ -28,7 +28,8 @@ class Clock:
     def value(self, a, **more): return float(a) if isinstance(a, (int, float)) else float(ev(a, {"t": self.now, "pi": math.pi, **more}))
     def fold(self, a):
         if not isinstance(a, list) or a[0] == "par" or not uses(a, "t"): return a
-        if not any(uses(a, v) for v in ("x", "y", "r", "z", "T")):
+        live = lambda q: isinstance(q, list) and (q[0] == "par" or any(live(z) for z in q[1:]))
+        if not live(a) and not any(uses(a, v) for v in ("x", "y", "r", "z", "T")):
             k = json.dumps(a)
             if k not in self.pars: self.pars[k] = (Parameter(self.value(a)), a)
             return ["par", self.pars[k][0]]
@@ -44,7 +45,7 @@ class Clock:
         for q in self.led: self.lead(q)
 
 
-def march(clock, u, stage, judge, label, alg=None, opening=True, each=None):
+def march(clock, u, stage, judge, label, alg=None, opening=True, each=None, ready=None):
     """From time 0 to the end. stage(before, h, t, guess) gives the solution of one stage; judge(error, u) the size of an error, 1 being
     just acceptable. Returns the kept moments with the solution and its rate at each."""
     t, end = 0.0, clock.end; stops = [*clock.stops, end]; want = clock.times; times, sol, rate = [], [], []; hmax = clock.hmax; steps = back = 0; h = JUMP * end; k0 = None; fresh = True; at = 1; hist = []; zero = np.zeros_like(u); told = 0
@@ -56,6 +57,7 @@ def march(clock, u, stage, judge, label, alg=None, opening=True, each=None):
         else: land = False
         t1 = stop if land else t + h; ok = True
         try:
+            if ready: ready(u, t)
             g = GAM * h; U1 = stage(u, g, t + g, u + (g * k0 if k0 is not None else 0)); k1 = (U1 - u) / g; b = u + h * A21 * k1; U2 = stage(b, g, t + C[1] * h, b + g * k1); k2 = (U2 - b) / g
             b = u + h * (B1 * k1 + B2 * k2); U3 = stage(b, g, t1, b + g * k2); k3 = (U3 - b) / g; e = judge(h * (E1 * k1 + E2 * k2 + E3 * k3), U3)
             if not math.isfinite(e): raise FloatingPointError
@@ -102,8 +104,14 @@ class Fields:
 
     def size(self, n): return max(self.seen[n], self.floor[n])
 
+    def ready(self, u, t):      # the field of alternating currents feels the temperature at the start of every step
+        sw = self.r.swing; self.r.clock.set(t); hold = self.vec.copy(); self.vec[:] = u; sw.heed(); self.vec[:] = hold; sw.meet()
+
+    def mine(self): return self.S.slow or engine.DirectSolver.last is self.S
+
     def load(self, t):      # everything that depends on time but not on the solution
         r = self.r; r.clock.set(t)
+        if r.swing: r.swing.meet()
         if self.loads is not None: self.loads.Apply(self.nil, self.lv)
         if self.dirich is None or self.timed: self.dirich = self.bounds()[~self.free]
 
@@ -122,7 +130,7 @@ class Fields:
             q = time.time(); self.tmp.data = self.gf.vec - self.old.vec; self.res.data = self.fix.mat * self.gf.vec + (1 / h) * (self.ml.mat * self.tmp); self.res.data += self.still + self.lv
             if self.a is not None: self.a.Apply(self.gf.vec, self.w1); self.res.data += self.w1
             r.tick("assemble", q); b = self.res.FV().NumPy()
-            if self.held != h: m = self.matrix(h); q = time.time(); d = self.S.solve(m, b); fresh = True
+            if self.held != h or not self.mine(): m = self.matrix(h); q = time.time(); d = self.S.solve(m, b); fresh = True
             else: q = time.time(); d = self.S.again(b)
             r.tick("linear solve", q); vec[self.idx] -= d; self.tick += 1
             if self.a is None: break
@@ -145,7 +153,7 @@ class Fields:
         return o / r.clock.tol
 
     def run(self, start):
-        c = self.r.clock; self.begin(start); self.near = min(1e-3, .05 * c.tol); c.log = self.r.log; t, X, dX = march(c, start, self.stage, self.judge, "at", alg=self.alg); self.r.steps += self.tick; c.info["at"]["matrices"] = self.made; return t, X, dX
+        c = self.r.clock; self.begin(start); self.near = min(1e-3, .05 * c.tol); c.log = self.r.log; t, X, dX = march(c, start, self.stage, self.judge, "at", alg=self.alg, ready=self.ready if self.r.swing else None); self.r.steps += self.tick; c.info["at"]["matrices"] = self.made; return t, X, dX
 
 
 class Solid:
@@ -231,7 +239,8 @@ def story(r):
     job, on = r.job, r.on; c = r.clock = Clock(job["time"]); c.log = r.log; r.G = {}; r.mag = None; mg = None; base = job.get("sources", []); some = any(on[k] for k in ("heat", "electric", "flow", "axial")); m = None
     if moves([job["bcs"], job.get("sources"), job.get("magnetics"), job.get("omega")]): c.hmax = min(c.hmax, 2 * c.end / c.count)      # something keeps changing: never step over it
     if on["magnetic"]:
-        import magnetics; mg = magnetics.Field(r)
+        import magnetics; mg = magnetics.of(r)
+        if mg.ac: r.log("solving the alternating field"); r.swing = mg; c.set(0); mg.begin()
         if mg.remembers(): mg.march(); r.G.pop("A", None)
         if on["heat"]: job = r.job = {**job, "sources": [*base, *mg.heat(), *getattr(mg, "warmth", [])]}
     if some: r.solve_fields(); m = r.march
