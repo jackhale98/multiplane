@@ -2,7 +2,7 @@
 import { build, readProbes } from './job.js';
 const lean = j => ({ ...j, ccx: false });
 export async function variant(pool, m, over, { signal, log, opt } = {}) {
-  const b = build(m, over, opt); if (!b.job || b.bad.length) return { over, error: b.bad[0]?.msg || 'This variant can\'t be built.' };
+  const b = build(m, over, { lean: true, ...opt }); if (!b.job || b.bad.length) return { over, error: b.bad[0]?.msg || 'This variant can\'t be built.' };
   const r = await pool.run(lean(b.job), { signal, log }); if (r.aborted) return { over, aborted: true }; if (r.meta.error) return { over, error: r.meta.error }; return { over, env: b.env, meta: r.meta, probes: readProbes(m, r.meta, b.env) };
 }
 export async function batch(pool, m, list, { signal, onone, opt } = {}) { pool.warm(Math.min(list.length, pool.max)); let n = 0; return Promise.all(list.map(async (o, i) => { const r = await variant(pool, m, o, { signal, opt }); r.i = i; if (!r.aborted) onone?.(r, ++n, list.length); return r; })); }

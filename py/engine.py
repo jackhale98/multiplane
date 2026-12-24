@@ -92,6 +92,7 @@ class DirectSolver:
     """The compiled solver when there is one. Otherwise, or should it fail: SuperLU with scaling, our ordering, iterative refinement and a residual check.
     NGSolve's own Cholesky silently returns wrong answers for nonsymmetric matrices, so
     no result leaves this class without its residual having been verified."""
+    last = None      # whose equations the compiled solver holds now
     def __init__(self, idx, xy): self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.slow = idx, xy, None, 0.0, 0, None, None, FAST is None
 
     def pattern(self, v, c, r):
@@ -108,13 +109,20 @@ class DirectSolver:
     def fast(self, mat, rhs):
         v, c, r = (np.asarray(a) for a in mat.CSR()); b = np.ascontiguousarray(rhs[self.idx], dtype=float)
         if not np.isfinite(b).all(): raise FloatingPointError("not finite")
-        if self.pos is None or v[self.gone].any():
+        if self.pos is None or DirectSolver.last is not self or v[self.gone].any():      # there is one compiled solver, shared by all
             if not self.pattern(v, c, r.astype(np.intp)): return None
         val = v[self.pos]; x = np.empty(len(b))
         if not np.isfinite(val).all(): raise FloatingPointError("not finite")
-        res = FAST.solve(val, b, x)          # relative residual of the scaled system, recomputed from the matrix itself
+        DirectSolver.last = self; res = FAST.solve(val, b, x)          # relative residual of the scaled system, recomputed from the matrix itself
         if not 0 <= res < 1e-7: return None
         self.worst = max(self.worst, res); self.fill = int(FAST.fill()); return x
+
+    def again(self, rhs):      # another right-hand side for the matrix solved last
+        b = np.ascontiguousarray(rhs[self.idx], dtype=float)
+        if self.slow: return self.redo(b)
+        x = np.empty(len(b)); res = FAST.again(b, x)
+        if not 0 <= res < 1e-7: raise EngineError("singular", "The equations have no unique solution. Something is not held or not connected.")
+        return x
 
     def solve(self, mat, rhs):
         if not self.slow:
@@ -151,7 +159,11 @@ class DirectSolver:
             res = np.linalg.norm(g - C @ y) / max(np.linalg.norm(g), 1e-300)
             if np.isfinite(res) and res < 1e-7:
                 self.worst = max(self.worst, res); self.fill = int(lu.nnz)
-                x = np.empty_like(y); x[q] = y; return dc * x
+                def redo(b):
+                    g = (dr * b)[q]; y = lu.solve(g)
+                    for _ in range(2): y += lu.solve(g - C @ y)
+                    x = np.empty_like(y); x[q] = y; return dc * x
+                self.redo = redo; x = np.empty_like(y); x[q] = y; return dc * x
         raise EngineError("singular", "The equations have no unique solution. Something is not held or not connected.")
 
 
@@ -204,6 +216,7 @@ class Run:
         self.on = {"flow": ph.get("flow") and bool(self.fluids), "heat": bool(ph.get("heat")),
                    "electric": bool(ph.get("electric")), "structure": ph.get("structure") and bool(self.solids)}
         self.conductors = [d["id"] for d in job["domains"] if d["mat"].get("sigma") not in (None, 0)] if self.on["electric"] else []
+        self.beam = job["mode"] == "beam" and bool(self.on["structure"])
         if self.on["electric"] and not self.conductors:
             raise EngineError("electric", "No region has an electrical conductivity, so there is nowhere for current to flow.")
         self.planar, self.ducts, self.axial = self.fluids, [], []; self.on["axial"] = False      # settled in through(), before every solve
@@ -215,6 +228,7 @@ class Run:
     def unknowns(self):      # close to the number the solve will have: two per triangle for every quadratic field
         on = self.on; go = {r for q in self.job.get("through", []) for r in q["regions"]} if on["flow"] else set(); swirl = on["heat"] and any(self.job.get("gravity", (0, 0)))
         per = {d: 2 * bool(on["heat"]) + 2 * (d in self.conductors) + 2 * (d in go) + 4.5 * bool(on["flow"] and d in self.fluids and (d not in go or swirl)) + 4 * bool(on["structure"] and d in self.solids) for d in self.dom}
+        if self.beam: per = {d: v + 10 * (d in self.solids) for d, v in per.items()}
         return sum(per[e.mat] for e in self.mesh.Elements(VOL))
 
     # helpers -------------------------------------------------------------
@@ -636,6 +650,7 @@ class Run:
 
     def solve_structure(self):
         if not self.on["structure"]: return
+        if self.beam: return self.solve_beam()
         t = time.time(); mesh, w = self.mesh, self.w; ids = self.solids; D = self.mats(ids); T = self.G.get("T")
         fx, fy, pen = [], [], []
         for b in self.bcs("fixed"): fx += b["edges"]; fy += b["edges"]
@@ -654,7 +669,7 @@ class Run:
                 n_, s_ = self.at_point(p, V); K = 1e5 * self.maxprop("E") * (2 * math.pi * max(abs(p[0]) * MM, self.tolp * MM * 1e3) if self.axi else self.job["thickness"] * MM)
                 for k, g_ in enumerate((0.0, 0.0) if b["kind"] == "fixed" else (b.get("ux"), b.get("uy"))):
                     if g_ is not None: self.held.append((b["id"], p, k, n_ + k * h_, s_, K, self.number(g_, p) * MM if b["kind"] == "displacement" else 0.0))
-        self.check_supports(V, free, pen)
+        loose = self.check_supports(V, free, pen)
         E, nu = self.prop("E", T), self.prop("nu", T); Tref = float(self.job.get("Tref", 20))
         self.dT = (T - Tref) if T is not None else CF(0); al = self.prop("alpha", T)
         lamb, mu = E * nu / ((1 + nu) * (1 - 2 * nu)), E / (2 * (1 + nu)); stress = self.job["mode"] == "stress"
@@ -691,7 +706,10 @@ class Run:
         if om and self.axi: f += rho * om * om * x * v[0] * w * dx(definedon=D)
         f.Assemble(); fv = f.vec.FV().NumPy(); fv += push
         if self.on["flow"]: fv += self.fluid_load()
-        self.loadvec = fv.copy()
+        self.loadvec = fv.copy(); self.big, self.loaded, self.floating = big, bool(np.abs(fv).any() or self.bcs("displacement") or T is not None), False
+        if loose:      # a part that floats freely can still vibrate
+            if self.loaded or not (self.job.get("modes") or {}).get("freq"): raise loose
+            self.floating = True
         items = [(b["edges"], CF((self.expr(b["ux"]) * MM if b.get("ux") is not None else 0, self.expr(b["uy"]) * MM if b.get("uy") is not None else 0))) for b in self.bcs("displacement")]
         if items:
             tmp = GridFunction(V); tmp.Set(mesh.BoundaryCF({e: c for es, c in items for e in es}, default=CF((0, 0))), definedon=self.bnd([e for es, _ in items for e in es]))
@@ -705,6 +723,7 @@ class Run:
                 for it in range(25):
                     t = time.time(); a.Apply(gf.vec, res); a.AssembleLinearization(gf.vec); self.tick("assemble", t)
                     r = res.FV().NumPy() - fv * tgt
+                    if self.floating: break
                     for _, _, _, n_, s_, K, g_ in self.held:
                         r[n_] += K * (s_ @ vec[n_] - g_ * tgt) * s_
                         for i_, a_ in zip(n_, s_):
@@ -719,12 +738,16 @@ class Run:
                 if not big: raise
                 vec[:] = good; st *= 0.4
                 if st < 0.01: raise EngineError("buckled", f"The structure became unstable at {100*lv:.0f}% of the load. It has probably buckled.")
-        self.meta["residualS"] = S.worst; self.meta["dofsS"] = int(free.sum())
+        self.meta["residualS"] = S.worst; self.meta["dofsS"] = int(free.sum()); self.Kmat = a.mat
         a.Apply(gf.vec, res); self.reaction = res.FV().NumPy() - fv; self.sfree = free; self.grip = {}
         for id_, p, k, n_, s_, K, g_ in self.held: self.grip.setdefault(id_, [0.0, 0.0])[k] -= K * float(s_ @ vec[n_] - g_)
         Fg = Id(2) + Grad(gf); s2, hz = sigma(gf, Grad(gf))
         if big: J = Det(Fg) * (1 if not self.axi else (1 + gf[0] / x)); s2 = 1 / J * Fg * s2 * Fg.trans; hz = hz * ((1 + gf[0] / x) ** 2 / J if self.axi else 1 / J)
         self.sig = CF((s2[0, 0], s2[1, 1], s2[0, 1], hz)); self.Emod = E; self.numod = nu
+
+    def solve_beam(self):
+        """The drawing is a cross-section: stresses from the push and the bending along the beam."""
+        import modes; t = time.time(); b = self.B = modes.Beam(self); b.info = b.section(); b.stress(); self.V, self.G["d"], self.sig, self.Emod, self.numod, self.loaded = b.V, b.d, b.sig, b.E, b.nu, b.loaded; self.meta["dofsS"] = 3 * int(b.used.sum()); self.tick("section", t)
 
     def maxprop(self, k): return max(float(ev(self.dom[d]["mat"][k], {"T": 20.0, "x": 0, "y": 0, "r": 0, "z": 0})) if not isinstance(self.dom[d]["mat"][k], (int, float)) else self.dom[d]["mat"][k] for d in self.solids)
 
@@ -758,7 +781,7 @@ class Run:
                 loose = [names[i] for i in range(R.shape[1]) if np.abs(null[:, i]).max() > 0.3]
                 if self.on["flow"] or len(np.unique(lab[used])) > 1: who = "One of the solid parts"
                 else: who = "The part"
-                raise EngineError("unsupported", f"{who} is free to {' and '.join(loose)}. Add a fixed or roller support.", at=[float(o[0] / MM), float(o[1] / MM)])
+                return EngineError("unsupported", f"{who} is free to {' and '.join(loose)}. Add a fixed or roller support.", at=[float(o[0] / MM), float(o[1] / MM)])
 
     def fluid_load(self):
         """Consistent nodal traction the fluid puts on solids: minus the fluid-side momentum residual."""
@@ -858,6 +881,7 @@ class Run:
         B = self.bnd(edges); n = specialcf.normal(2)
         if qty == "flowrate": return Integrate(self.G["u"] * n * self.w * ds(definedon=B), self.mesh)
         if qty in ("Rx", "Ry"):
+            if self.beam: raise EngineError("probe", "A beam's supports are at its ends, not on this drawing.")
             sel = np.array(list(self.V.GetDofs(B)), bool); h = self.V.ndof // 2; nv = self.mesh.nv; m = slice(0, nv) if qty == "Rx" else slice(h, h + nv); return float(self.reaction[m][sel[m]].sum())
         if qty in ("Fx", "Fy"):
             r = self.vol_residual()[self.rng["u"]]; fu = self.G["u"].space; sel = np.array(list(fu.GetDofs(B)), bool); h = fu.ndof // 2; nv = self.mesh.nv; m = slice(0, nv) if qty == "Fx" else slice(h, h + nv); return float(-r[m][sel[m]].sum())
@@ -890,6 +914,7 @@ class Run:
             v = float(sum(v) if q in ("tflow", "theat") else max(v))
             if not math.isfinite(v): raise EngineError("probe", "This has no value here, because no heat reaches the fluid.")
             return {"value": v}
+        if k == "whole": return {"value": self.whole(q, int(p.get("n") or 1))}
         if k == "point":
             if q not in self.F: raise EngineError("probe", "That quantity isn't being solved for.")
             X, Y = p["x"] * MM, p["y"] * MM; cf, regs = self.F[q]
@@ -914,6 +939,30 @@ class Run:
             return {"value": float(I / (Integrate(self.w * dx(definedon=D), self.mesh) if p["agg"] == "avg" else 1))}
         m = np.repeat(np.isin(self.elreg, [ids.index(r) for r in regs]), 6); i = np.flatnonzero(m); v = self.arr[q][i]
         j = int(np.argmax(v) if p["agg"] == "max" else np.argmin(v)); return {"value": float(v[j]), "at": self.P[i[j]].tolist()}
+
+    def whole(self, q, n):      # of the whole part: a natural frequency, what it can take before it buckles, or a property of a beam's section
+        m = getattr(self, "modal", None) or {}; s = m.get("section") or {}
+        if q == "freq":
+            f = m.get("frequencies")
+            if f is None: raise EngineError("probe", "Natural frequencies aren't being solved for.")
+            if len(f) < n: raise EngineError("probe", f"Only {len(f)} natural frequencies were found. Ask for more in Set up.")
+            return f[n - 1]["value"]
+        if q in ("factor", "pcr"):
+            f = m.get("factor")
+            if f is None: raise EngineError("probe", "Buckling isn't being solved for." if m.get("ends") != "free" and self.on["structure"] and getattr(self, "loaded", True) else "Nothing pushes on the part, so nothing can buckle.")
+            if not math.isfinite(f): raise EngineError("probe", "The loads don't squeeze anything enough to buckle it.")
+            if q == "factor":
+                if m.get("unloaded"): raise EngineError("probe", "The beam carries no load yet. Give it a push or a bending moment, or measure the push at buckling.")
+                return f
+            if not self.beam: raise EngineError("probe", "The push at buckling is for beams. Use the buckling factor here.")
+            if m.get("push") is None: raise EngineError("probe", "Other loads act as well as the push. Use the buckling factor.")
+            return f * m["push"]
+        if q == "weight" and not self.beam and self.on["structure"]:
+            if any(self.dom[d]["mat"].get("rho") in (None, "") for d in self.solids): raise EngineError("probe", "A material has no density, so its weight isn't known.")
+            return float(Integrate(self.prop("rho", self.G.get("T")) * self.w * dx(definedon=self.mats(self.solids)), self.mesh))
+        v = {"area": s.get("area"), "I1": s.get("I1"), "I2": s.get("I2"), "J": s.get("J"), "weight": s.get("mass") and s["mass"] * m["length"] * MM}.get(q)
+        if v is None: raise EngineError("probe", "This belongs to a beam's section.")
+        return float(v)
 
     def edge_samples(self, edges, regions):
         """Sample indices (start, middle, end) for every mesh segment on these edges, read from the side
@@ -969,7 +1018,7 @@ class Run:
                     es = [e for e in outer if d in self.edge_sides(e)]; m = self.dom[d]["mat"]
                     if es: c += Integrate(self.expr(m["rho"], self.G["T"]) * self.expr(m["cp"], self.G["T"]) * (self.G["u"] * n) * (self.G["T"] - T0) * self.w * ds(definedon=self.bnd(es)), self.mesh)
                 out["heat"]["carriedOut"] = float(c)
-        if self.on["structure"]:
+        if self.on["structure"] and not self.beam:
             h = self.V.ndof // 2; nv = self.mesh.nv; ap = [float(self.loadvec[a:a + nv].sum()) for a in (0, h)]; re = [float(self.reaction[a:a + nv][~self.sfree[a:a + nv]].sum()) for a in (0, h)]
             out["force"] = {"applied": ap, "reaction": [r_ + sum(q[k] for q in self.grip.values()) for k, r_ in enumerate(re)]}
             if self.grip: out["points"] = self.grip
@@ -988,7 +1037,7 @@ class Run:
     # CalculiX ------------------------------------------------------------
     def ccx_deck(self):
         """Same mesh, same loads as a CalculiX input file (structure only)."""
-        if not self.on["structure"]: return None
+        if not self.on["structure"] or self.beam: return None
         if self.job["physics"].get("largeDeflection"): nl = ", NLGEOM"
         else: nl = ""
         typ = {"stress": "CPS6", "strain": "CPE6", "axi": "CAX6"}[self.job["mode"]]; mesh = self.mesh; nv = mesh.nv; h1 = H1(mesh, order=2)
@@ -1068,15 +1117,27 @@ def solve(job, log=lambda *a: None):
     L = max(abs(c) for s in job["segs"] for p in s["pts"] for c in p) or 1.0; r.tolp = L * 1e-6
     for k in range(passes + 1):
         r.G = {}; r.__dict__.pop("_vr", None); log("solving coupled fields" if any(r.on[a] for a in ("electric", "heat", "flow", "axial")) else "solving")
-        r.solve_fields()
-        if r.on["structure"]: log("solving structure"); r.solve_structure()
+        r.solve_fields(); want = r.on["structure"] and (job.get("modes") or {}); want = want if want and (want.get("freq") or want.get("buckling")) else None
+        if r.on["structure"]:
+            log("solving structure"); r.solve_structure()
+            if r.beam and not want: r.modal = dict(section=r.B.info, length=job["thickness"], ends=r.B.ends)
         t = time.time(); r.recover(); r.tick("recover", t); dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0); hist.append({"dofs": dofs, "err": dict(r.err)})
         if k < passes and cap and dofs * 1.6 > cap: r.meta["held"] = True; break
         if k == passes or dofs > job["mesh"].get("maxdofs", 60000): break
+        if not r.eta.sum() > 0: break
         o = np.argsort(-r.eta); c = np.cumsum(r.eta[o]); mark = np.zeros(len(o), bool); mark[o[:max(1, int(np.searchsorted(c, 0.6 * c[-1])))]] = True
         log(f"refining {int(mark.sum())} of {len(mark)} triangles")
         for e, m in zip(r.mesh.Elements(VOL), mark): r.mesh.SetRefinementFlag(ElementId(e), bool(m))
         r.mesh.Refine(); r.mesh.Curve(2)
+    shapes = {}
+    if want:
+        import modes; log("finding shapes"); r.modal = {}
+        if r.beam or not (want.get("buckling") and r.big): r.modal, shapes = modes.run(r)
+        else:      # buckling is judged from the small-movement answer, frequencies in the loaded position
+            r.job = {**job, "physics": {**job["physics"], "largeDeflection": False}, "modes": {**want, "freq": False}}; r.solve_structure(); a, x_ = modes.run(r); r.job = job; r.solve_structure()
+            if want.get("freq"): r.job = {**job, "modes": {**want, "buckling": False}}; b, y_ = modes.run(r); r.job = job
+            else: b, y_ = {}, {}
+            r.modal, shapes = {**b, **a}, {**x_, **y_}; r.recover()
     t = time.time(); r.sample(); pr = []
     for p in job["probes"]:
         try: pr.append({"id": p["id"], **r.probe(p)})
@@ -1086,5 +1147,6 @@ def solve(job, log=lambda *a: None):
     ranges = {k: [float(np.nanmin(v)), float(np.nanmax(v))] for k, v in r.arr.items() if k not in ("x", "y", "region") and np.isfinite(v).any()}
     r.meta.update(probes=pr, err=r.err, adapt=hist, elements=int(r.mesh.ne), quality={"min": float(ql.min()), "mean": float(ql.mean())}, hotspots=r.hotspots(), balance=r.balance(), ranges=ranges, warn=r.warn)
     r.tick("post", t); r.meta["time"] = {k: round(v, 3) for k, v in r.time.items()}; r.meta["seconds"] = round(time.time() - r.t0, 3)
+    if getattr(r, "modal", None): r.meta["modes"] = r.modal
     if job.get("ccx"): r.meta["ccx"] = r.ccx_deck()
-    return {"meta": r.meta, "arrays": {k: (v.astype(np.float32) if k != "region" else v) for k, v in r.arr.items()}, "run": r}
+    return {"meta": r.meta, "arrays": {k: (v.astype(np.float32) if k != "region" else v) for k, v in r.arr.items()} | shapes, "run": r}

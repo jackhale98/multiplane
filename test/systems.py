@@ -14,6 +14,9 @@ def smooth(v, A, D=.01): U = v["rate"] / A; return v["drop"] * D / (998 * U * U 
 def handbook(v, D=.01, Pr=1e-3 * 4182 / .6): f = (.79 * math.log(v["Re"]) - 1.64) ** -2; return f, f / 8 * (v["Re"] - 1000) * Pr / (1 + 12.7 * math.sqrt(f / 8) * (Pr ** (2 / 3) - 1))      # Petukhov, Gnielinski
 TUBES = 40 / (1 / (4.364 * .6 * math.pi) + math.log(5 / 4) / (2 * math.pi * 398) + 1 / (6.181 * .6 * math.pi))
 SCREW = 1e6 * .005 ** 2 / 1200 * (1 - 192 / math.pi ** 5 / 8 * sum(math.tanh(n * math.pi * 4) / n ** 5 for n in (1, 3, 5, 7))) * .04 * .005
+EI2, EI1, KGM = (200e9 * (.02 ** 3 - .01 ** 3) + 70e9 * .01 ** 3) * .04 / 12, (200e9 * .01 + 70e9 * .01) * .04 ** 3 / 12, (7800 * .01 + 2700 * .01) * .04      # a sandwich of two metals: weakest and strongest way, kg per metre
+# a pushed cantilever: its frequency squared falls by .9277 r + .0723 r^2, r the share of the buckling load
+COL = math.pi ** 2 * 200e9 * .02 * .005 ** 3 / 12 / 4 / .2 ** 2 / 1000
 KNOWN = {   # name -> [(label, value, reference, tolerance)]
     "bimetal strip": lambda v: [("tip bends (Timoshenko)", v["tip"], bimetal(), .01)],
     "three-layer wall": lambda v: [("heat through", v["q"], WALL, 1e-4), ("inside face", v["Tin"], 20 - WALL / .04 / 8, 1e-4)],
@@ -25,6 +28,8 @@ KNOWN = {   # name -> [(label, value, reference, tolerance)]
     "turbulent flow through a round pipe": lambda v: [("friction (Petukhov)", v["drop"] * .01 / (998 * (v["rate"] / (math.pi * 25e-6)) ** 2 / 2), handbook(v)[0], .04), ("heat transfer (Gnielinski)", v["h"] * .01 / .6, handbook(v)[1], .08)],
     "pipe inside a pipe": lambda v: [("heat gained by the cold stream", v["cold"], TUBES, .003), ("same heat lost by the hot one", -v["hot"], v["cold"], 1e-5)],
     "screw channel, sideways and through": lambda v: [("flow rate (series solution)", v["rate"], SCREW, .003), ("wall speed", v["across"], .1, 1e-3)],
+    "beam made of two metals": lambda v: [("buckles, kN (Euler)", v["push"] / 1e3, math.pi ** 2 * EI2 / 1.5 ** 2 / 1e3, .003), ("first frequency", v["hz"], math.pi / 2 / 1.5 ** 2 * math.sqrt(EI2 / KGM), .003), ("second frequency, the other way", v["second"], math.pi / 2 / 1.5 ** 2 * math.sqrt(EI1 / KGM), .003), ("weight", v["kg"], 1.5 * KGM, 1e-6)],
+    "column in the page": lambda v: [("buckling factor (Euler)", v["factor"], COL, .003), ("first frequency, eased by the push", v["hz"], 1.875104 ** 2 / 2 / math.pi * math.sqrt(200e9 * .005 ** 2 / 12 / 7800 / .2 ** 4 * (1 - .9277 / COL - .0723 / COL ** 2)), .004), ("weight", v["kg"], 7800 * .2 * .005 * .02, 1e-6)],
     "two separate bodies": lambda v: [("heat A", v["qa"], 2, 1e-5), ("heat B", v["qb"], 8, 1e-5), ("twice the pull, twice the stretch", v["ub"] / v["ua"], 2, 1e-5)],
 }
 def gaps(b, axi=False):

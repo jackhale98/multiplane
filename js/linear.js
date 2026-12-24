@@ -37,6 +37,9 @@ export async function linear() {
         if (x.factor(val) < 0 || x.solve(val, rhs, sol, 1e-13, 30) < 0) return -1; x.unscale(sol); read(out, d => d.set(view(Float64Array, sol, n))); return x.info(2);
       } catch { return -1; }
     },
+    again(b, out) {      // another right-hand side, same matrix
+      try { read(b, d => view(Float64Array, rhs, n).set(d)); if (x.solve(val, rhs, sol, 1e-10, 30) < 0) return -1; x.unscale(sol); read(out, d => d.set(view(Float64Array, sol, n))); return x.info(2); } catch { return -1; }
+    },
     fill: () => x.info(0),
     size: () => mem.buffer.byteLength
   };

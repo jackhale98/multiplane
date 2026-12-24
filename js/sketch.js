@@ -80,9 +80,11 @@ export function solve(s, env, { drag } = {}) {
   if (drag) { const r = attempt(s, want, drag); return { ...r, err }; }
   const s0 = structuredClone(s); for (const k of Object.values(s0.cons)) if (k.type === 'dx' || k.type === 'dy') k.sign ??= P(s0, k.q)[k.type[1]] < P(s0, k.p)[k.type[1]] ? -1 : 1;
   const n0 = big > .15 ? Math.min(24, Math.ceil(big / .15)) : 1;
-  for (const n of n0 > 1 ? [n0, 1] : [1]) {
+  // a short edge next to a big change can land the wrong way round; then smaller steps are taken
+  const turned = q => Object.entries(s0.curves).some(([id, c]) => { if (c.type !== 'line') return false; const d = z => [P(z, c.b).x - P(z, c.a).x, P(z, c.b).y - P(z, c.a).y], a = d(s0), b = d(q); return a[0] * b[0] + a[1] * b[1] < 0; }); let first = null;
+  for (const n of [...(n0 > 1 ? [n0] : []), 1, 8, 24]) {
     let cur = s0, r; for (let i = 1; i <= n; i++) { const d = {}; for (const id in want) { const m = measure(s0, s0.cons[id]); d[id] = m + (want[id] - m) * i / n; } r = attempt(cur, d); if (!r.ok) break; cur = r.sketch; }
-    if (r.ok) { for (const [id, k] of Object.entries(cur.cons)) delete k.sign; return { ...r, err }; } if (n === 1) return { ...r, err };
+    if (r.ok) { for (const [id, k] of Object.entries(cur.cons)) delete k.sign; const o = { ...r, err }; if (!turned(cur)) return o; first ??= o; } else if (n === 1 && !first) return { ...r, err }; if (n >= 24) return first;
   }
 }
 // ---- regions -------------------------------------------------------------
