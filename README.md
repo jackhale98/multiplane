@@ -6,7 +6,7 @@ Try it: https://jackhale98.github.io/multiplane/
 
 ## Run it
 
-Serve this folder with any static web server and open `index.html`:
+Serve this folder with any static web server and open `app.html` (the app) or `index.html` (the front page):
 
 ```bash
 python3 -m http.server 8000
@@ -22,10 +22,26 @@ Without it the app still works, with SuperLU, only slower.
 
 Opening the file directly does not work, because browsers block workers and WebAssembly from `file://`. The first solve loads about 45 MB of solver files, which are then kept for offline use.
 
+## The front page
+
+Every picture on it is an answer from the solver, stored in `assets/front`. After a change to the solver, or to one of the examples it shows, work them out again (needs `pip install fonttools brotli shapely`; the breeze takes a few minutes):
+
+```bash
+python3 front/letters.py
+```
+
+```bash
+node front/jobs.mjs /tmp/front && python3 front/parts.py /tmp/front
+```
+
+After adding or changing an example, `node front/examples.mjs` redraws the list, and `node front/card.mjs` makes the picture for shared links.
+
 ## What is where
 
 | Path | What it does |
 | --- | --- |
+| `index.html`, `js/front.js`, `front/` | The front page, its drawings, and the scripts that solve them |
+| `app.html`, `js/main.js` | The app |
 | `js/sketch.js` | Sketch, constraints (PlaneGCS), region finding |
 | `js/bring.js`, `js/dxf.js`, `js/svg.js` | Bringing in a drawing: the dialog, and the two readers |
 | `js/tidy.js`, `js/trace.js` | Cleaning a drawing up: curves into arcs, gaps, doubles, crossings, relations |
@@ -247,6 +263,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/yielding.py` | Metal that yields: pull tests, bending and springback, limit loads, cycles, heat, contact, swinging, hardness. Add part of a test's name to run only that |
 | `node test/metal.mjs` | Strength curves from data sheets, formulas in time, and yielding in the app with mouse and touch. Add `curves`, `time` or `app` to run only that |
 | `python3 test/life.py` | Fatigue: counting swings, lives worked out by hand, and 419 lives measured on strips with holes and notches. Add `rain`, `hand`, `holes`, `notches` or `ways` to run only that |
+| `node test/front.mjs` | The front page with mouse and touch, on other screens and without a graphics card, its links into the app, and use without a connection. Add `mouse`, `touch`, `plain`, `links` or `offline` to run only that |
 | `node test/fatigue.mjs` | Strength curves from what a material gives, every example that bears a load with fatigue switched on (needs `PY`), and the app with mouse and touch. Add `rules`, `parts` or `app` to run only that |
 | `python3 test/review.py` | What an independent review of the solver found wrong, kept as tests: cooling parts with mass, totals at edges that meet, joints, turning pressure, heat from shear, the CalculiX file (needs `ccx`). Add names to run only those |
 | `node test/review.mjs` | The same for the app: when the mesh check may say it passed, impossible inputs, and the warnings that were missing |

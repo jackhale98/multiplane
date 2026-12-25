@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Multiplane drawing board</title>
+<meta name="claude:search" content="Multiplane is a 2D multiphysics simulator that runs in the browser. You sketch a part with dimensions and constraints, add structural, heat, flow, electric and magnetic conditions to its edges, solve it with NGSolve, and read coloured results, measurements, sweeps, optimisation and mesh checks. It looks like an engineering drawing sheet: white paper, black rules, millimetre rulers, hatched materials and a yellow highlighter. Other names: FEA, finite element, CFD, CAE tool.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#232627" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body data-mode="setup">
+<header id="top">
+  <button id="menu" type="button" title="Project, files and examples"><svg class="mark" viewBox="0 0 28 28" width="28" height="28" aria-hidden="true"><path class="f" d="M3 3 25 3 11 16Z"/><path d="M3 3h22v22H3ZM3 3 11 16 25 3M3 25l8-9 14 9"/></svg><span id="pname">Multiplane</span><span class="i"></span></button>
+  <nav id="nav" aria-label="Steps">
+    <button type="button" data-mode="sketch"><span class="i"></span><span>Draw</span></button>
+    <button type="button" data-mode="setup"><span class="i"></span><span>Set up</span></button>
+    <button type="button" data-mode="results"><span class="i"></span><span>Results</span></button>
+    <button type="button" data-mode="explore"><span class="i"></span><span>Explore</span></button>
+  </nav>
+  <div id="acts">
+    <button id="undo" class="ghost" type="button" aria-label="Undo" title="Undo (Ctrl+Z)"></button>
+    <button id="redo" class="ghost" type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)"></button>
+    <button id="theme" class="ghost" type="button" aria-label="Switch light or dark" title="Switch light or dark"></button>
+    <button id="solve" class="go" type="button" title="Solve (Ctrl+Enter)">Solve</button>
+  </div>
+</header>
+<main>
+  <aside id="panel" data-at="mid"><button id="grip" type="button" aria-label="Resize panel"><i></i><span></span></button><div id="body"></div></aside>
+  <section id="stage" aria-label="Drawing">
+    <canvas id="gl"></canvas><canvas id="ov" tabindex="0" aria-label="Drawing canvas"></canvas>
+    <div id="tl"><button id="pill" class="pill" type="button" aria-expanded="false" aria-controls="checks"></button><div id="prog" role="status" hidden></div><div id="checks" hidden></div><div id="shape" role="group" aria-label="Shape shown" hidden></div></div>
+    <div id="legend" hidden></div>
+    <div id="block"><div><span>Shape</span><b id="bshape"></b></div><div class="opt"><span>Overall size</span><b id="bsize"></b></div><div><span id="bgridl">Grid</span><b id="bgrid"></b></div><button id="fit" type="button" aria-label="Fit to view" title="Fit to view (0)"></button></div>
+    <div id="dock"><div id="hint" hidden></div><div id="typed" hidden></div><div id="tools" role="toolbar" aria-label="Drawing tools" hidden></div></div>
+    <div id="time" role="group" aria-label="Time" hidden></div>
+    <div id="drawer" hidden></div>
+    <div id="toast" role="alert" hidden></div>
+  </section>
+</main>
+<dialog id="dlg"></dialog>
+<noscript>Multiplane needs JavaScript and WebAssembly.</noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

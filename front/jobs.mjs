@@ -1,0 +1,7 @@
+// Solver jobs for the drawings on the front page, made from the app's own examples. `node front/jobs.mjs folder`
+import { mkdirSync, writeFileSync } from 'fs'; import '../test/systems.mjs'; import { EXAMPLES, load } from '../js/model.js'; import { build } from '../js/job.js';
+const ARC = +(process.env.ARC || .08);      // small triangles along the round corner, where the numbers come from
+const to = process.argv[2]; mkdirSync(to, { recursive: true }); const put = (name, id, f, fine) => { const m = load(EXAMPLES.find(e => e.id === id).make()); f(m); const q = build(m); if (!q.ok) throw new Error(name + ': ' + q.bad.map(b => b.msg)); if (fine) for (const s of q.job.segs) if (s.pts.length === 3) { const h = fine(s); if (h) s.h = Math.min(s.h || 1e9, h); } writeFileSync(`${to}/${name}.json`, JSON.stringify(q.job)); }, set = (m, k, v) => { m.params.find(p => p.name === k).expr = String(v); };
+for (let I = 200; I <= 2000; I += 200) put(`bar${I}`, 'busbar', m => { set(m, 'current', I); m.mesh.quality = 'coarse'; });
+put('post', 'post', m => { m.mesh = { ...m.mesh, quality: 'coarse', h: '3.1' }; m.time.end = '2.6'; m.time.frames = '400'; }, () => 1);
+for (const r of [2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20]) put(`corner${r}`, 'bracket', m => { set(m, 'radius', r); set(m, 'load', 3000); m.mesh.quality = 'normal'; m.life = { ...m.life, on: true, goes: 'onoff' }; }, s => s.pts[0][0] < 60 && r * ARC);
