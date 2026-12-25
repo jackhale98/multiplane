@@ -52,7 +52,7 @@ class Plate:
         ax = {e: r.edge_normal_axis(e) for e in r.edges_of("roller")}; fix = r.edges_of("fixed"); rest = r.bcs("hinge"); sets = r.bcs("displacement"); grip = [e for b in rest if b.get("inplane") for e in b["edges"]]
         mir = lambda k: [e for e, a in ax.items() if a == k]; pen = on(e for e, a in ax.items() if a is None); name = lambda es: "|".join(on(es)) or "__none__"
         fx, fy = fix + grip + mir("x") + [e for b in sets if b.get("ux") is not None for e in b["edges"]], fix + grip + mir("y") + [e for b in sets if b.get("uy") is not None for e in b["edges"]]
-        fw = fix + [e for b in rest for e in b["edges"]] + [e for b in sets if b.get("uz") is not None for e in b["edges"]]
+        fw = fix + [e for b in rest for e in b["edges"]] + [e for b in sets if b.get("uz") is not None for e in b["edges"]]; r.grasp = set(on(fx)), set(on(fy)), set(on(fw)); self.big = big
         wet = bool(r.on["flow"]); order = 3 if big and not wet else 2; U = VectorH1(mesh, order=order, definedon=D, dirichletx=name(fx), dirichlety=name(fy)); W = H1(mesh, order=HIGH, definedon=D, dirichlet=name(fw)); B = VectorH1(mesh, order=HIGH, orderinner=HIGH + 1, definedon=D, dirichletx=name(fix + mir("x")), dirichlety=name(fix + mir("y"))); S_ = HCurl(mesh, order=HIGH, type1=True, definedon=D)
         X = self.X = U * W * B; nu_, nw, nb = U.ndof, W.ndof, B.ndof; self.at = dict(u=slice(0, nu_), w=slice(nu_, nu_ + nw), t=slice(nu_ + nw, X.ndof)); r.V = U; free = np.array(list(X.FreeDofs()), bool); gf = self.gf = GridFunction(X); r.G["d"], r.G["w"], r.G["t"] = gf.components; hu, nv = nu_ // 2, mesh.nv
         E, nu = r.prop("E", T), r.prop("nu", T); r.Emod, r.numod = E, nu; Tref = float(job.get("Tref", 20)); r.dT = (T - Tref) if T is not None else CF(0); warp = self.warp = mesh.MaterialCF({d: r.expr(q["dT"]) for q in job.get("warps", []) for d in q["regions"]}, default=0); al = r.prop("alpha", T)
@@ -70,7 +70,7 @@ class Plate:
         (u, w, t_), (v, s, e_) = X.TnT(); g = grad(w); e0 = sym(Grad(u)) + (.5 * OuterProduct(g, g) if big else 0 * I2); N = h * (C(e0) - beta * r.dT * I2); m = h ** 3 / 12 * (C(sym(Grad(t_))) + beta * warp / h * I2); Ih = lambda q: Interpolate(q, S_); a, shear = BilinearForm(X), BilinearForm(X)
         a += (InnerProduct(N, Grad(v)) + (InnerProduct(N * g, grad(s)) if big else 0) + InnerProduct(m, Grad(e_))).Compile() * dx(definedon=D); ease = 1 / (1 + 1e-4 * (specialcf.mesh_size / h) ** 2); shear += ease * KS * mu * h * InnerProduct(Ih(g - t_), Ih(grad(s) - e_)) * dx(definedon=D); n = specialcf.normal(2)
         r.yields = {}
-        for e in pen: k_ = 1e4 * r.maxprop("E") / specialcf.mesh_size; a += (k_ * (u * n) * (v * n) * he + 1e4 * stiff / specialcf.mesh_size * (t_ * n) * (e_ * n)) * ds(definedon=r.bnd([e])); r.yields[e] = ("roller", lambda d, k_=k_: k_ * (d * n) * n)
+        for e in pen: k_ = 1e4 * r.maxprop("E") / specialcf.mesh_size; m, at = r.rolls(e); a += (k_ * (u * m) * (v * m) * he + 1e4 * stiff / specialcf.mesh_size * (t_ * m) * (e_ * m)) * at; r.yields[e] = ("roller", lambda d, k_=k_, m=m: k_ * (d * m) * m)
         for b in r.bcs("spring"): k_ = r.expr(b["k"]); a += k_ * (InnerProduct(u, v) + w * s) * he * ds(definedon=r.bnd(b["edges"])); r.yields.update({e: ("spring", lambda d, k_=k_: k_ * d) for e in b["edges"]})
         for b in job.get("beds", []): a += r.expr(b["k"]) * w * s * dx(definedon=r.mats(b["regions"]))
         # ---- the loads
@@ -97,21 +97,17 @@ class Plate:
                     nn, sn = r.at_point(p, U); nw_, sw = r.at_point(p, W); k = len(b["points"]); q[nn] += num(b["Fx"]) / k * sn; q[nn + hu] += num(b["Fy"]) / k * sn; q[nw_ + nu_] += num(b.get("Fz") or 0.0) / k * sw
             return q
         def loads(more=True): fu.Assemble(); fz.Assemble(); return fu.vec.FV().NumPy() + fz.vec.FV().NumPy() + pushes() + (np.r_[r.fluid_load(), np.zeros(X.ndof - nu_)] if wet and more else 0)
-        flat = lambda q: [(b["edges"], CF(tuple(r.expr(b[k]) * MM if b.get(k) is not None else 0 for k in q))) for b in sets if any(b.get(k) is not None for k in q)]; iu, iw = flat(("ux", "uy")), flat(("uz",))
-        def held():
-            q = np.zeros(X.ndof)
-            for H, items, o, zero in ((U, iu, 0, CF((0, 0))), (W, iw, nu_, CF(0))):
-                if items: k = GridFunction(H); k.Set(mesh.BoundaryCF({e: c for es, c in items for e in es}, default=zero), definedon=r.bnd([e for es, _ in items for e in es])); q[o:o + H.ndof] = k.vec.FV().NumPy()
-            return q
+        iu, iw = [r.given(k) for k in ("ux", "uy")], r.given("uz"); plain = H1(mesh, order=order, definedon=D)
+        def held(): return np.concatenate([r.put(plain, iu[0]), r.put(plain, iu[1]), r.put(W, iw), np.zeros(X.ndof - nu_ - W.ndof)])
         # ---- does anything happen within the page at all? If not, only the bending is solved
-        moved = lambda v: v is not None and (isinstance(v, list) or v != 0); quiet = not big and not wet and T is None and not grav[0] and not grav[1] and not r.bcs("pressure") and not r.bcs("traction") and not iu and not any(moved(b["Fx"]) or moved(b["Fy"]) for b in job["bcs"] if b["kind"] == "force") and not any(k < 2 and (isinstance(g_, list) or g_) for _, _, k, _, _, _, g_ in r.held)
+        moved = lambda v: v is not None and (isinstance(v, list) or v != 0); quiet = not big and not wet and T is None and not grav[0] and not grav[1] and not r.bcs("pressure") and not r.bcs("traction") and not iu[0] and not iu[1] and not any(moved(b["Fx"]) or moved(b["Fy"]) for b in job["bcs"] if b["kind"] == "force") and not any(k < 2 and (isinstance(g_, list) or g_) for _, _, k, _, _, _, g_ in r.held)
         self.quiet = quiet; take = free.copy(); take[:nu_] &= not quiet; xyu, xyw, xyt = dof_xy(H1(mesh, order=2, definedon=D)) if order == 2 else spots(H1(mesh, order=3, definedon=D)), spots(W), spots(B.components[0]); self.xy = np.vstack([xyu, xyu, xyw, xyt, xyt]); S = DirectSolver(np.flatnonzero(take), self.xy); self.S = S; self.idx = np.flatnonzero(take)
         loose = self.unheld(free, pen); adrift = None if quiet else r.check_supports(U, free[:nu_], pen)
         if adrift:      # nothing holds it within the page. That is fine as long as nothing pushes it there: it only needs a place to be
             f = fu.Assemble().vec.FV().NumPy() + pushes(); f = f + np.r_[r.fluid_load(), np.zeros(X.ndof - nu_)] if wet else f; nx = [f[a:a + nv] for a in (0, hu)]; P = np.array([p.point for p in mesh.vertices]); L = np.ptp(P, 0).max(); o = P.mean(0); net = [abs(float(nx[0].sum())), abs(float(nx[1].sum())), abs(float((P[:, 0] - o[0]) @ nx[1] - (P[:, 1] - o[1]) @ nx[0])) / L]
             if max(net) > 1e-6 * max(sum(float(np.abs(q).sum()) for q in nx), 1e-300) and sum(float(np.abs(q).sum()) for q in nx) > 0: raise adrift
             a += 1e-9 * r.maxprop("E") * self.top_h() / L ** 2 * InnerProduct(u, v) * dx(definedon=D)
-        warmE = r.warm_stiff(); a = Joined(a, shear, T if warmE else None); grips, finish, settle = r.driver(a, gf, free, S, held, big, warmE, 3, True); vec = gf.vec.FV().NumPy(); self.a = a
+        done = None; warmE = r.warm_stiff(); a = Joined(a, shear, T if warmE else None); grips, finish, settle = r.driver(a, gf, free, S, held, big, warmE, 3, True); vec = gf.vec.FV().NumPy(); self.a = a
         if r.clock:
             if loose and (not r.clock.inertia or r.clock.settled.get("structure")): raise loose
             r.loaded = True; r.meta["dofsS"] = int(take.sum()); r.tick("setup", t); r.solid = dict(a=a, V=X, free=free, vec=vec, gf=gf, S=S, loads=loads, settle=settle, finish=finish, held=held, grips=grips, own=own, adrift=bool(loose), warmE=warmE, big=big, D=D, w=h, inertia=self.inertia, spots=np.r_[slice(nu_, nu_ + nv)] if quiet else np.r_[slice(0, nv), slice(hu, hu + nv), slice(nu_, nu_ + nv)])
@@ -120,9 +116,10 @@ class Plate:
             if loose:
                 if r.loaded or not (job.get("modes") or {}).get("freq"): raise loose
                 r.floating = True
-            r.tick("setup", t); settle(fv); r.meta["residualS"] = S.worst; r.meta["dofsS"] = int(take.sum()); r.Kmat = a.mat; finish(fv)
+            r.tick("setup", t); settle(fv); r.meta["residualS"] = S.worst; r.meta["dofsS"] = int(take.sum()); r.Kmat = a.mat; done = fv
         gu, gw, gt = gf.components; g = grad(gw); e0 = sym(Grad(gu)) + (.5 * OuterProduct(g, g) if big else 0 * I2); sm = C(e0) - beta * r.dT * I2; sb = -(h / 2) * (C(sym(Grad(gt))) + beta * warp / h * I2); q = ease * KS * mu * h * (g - gt); r.meta["slope"] = float(math.sqrt(max(np.nanmax(np.array((gt * gt)(mesh.MapToAllElements(IntegrationRule(points=[(1, 0), (0, 1), (0, 0)], weights=[1 / 6] * 3), VOL)))), 0)))
-        self.sm, self.sb, self.qs = CF((sm[0, 0], sm[1, 1], sm[0, 1])), CF((sb[0, 0], sb[1, 1], sb[0, 1])), q; r.sig = CF((sm[0, 0] + sb[0, 0], sm[1, 1] + sb[1, 1], sm[0, 1] + sb[0, 1], CF(0)))
+        self.sm, self.sb, self.qs = CF((sm[0, 0], sm[1, 1], sm[0, 1])), CF((sb[0, 0], sb[1, 1], sb[0, 1])), q; r.sig = CF((sm[0, 0] + sb[0, 0], sm[1, 1] + sb[1, 1], sm[0, 1] + sb[0, 1], CF(0))); r.pull = CF((sm[0, 0], sm[0, 1], sm[0, 1], sm[1, 1]), dims=(2, 2))
+        if done is not None: finish(done)
 
     # ---- results
     def worst(self):
@@ -136,9 +133,17 @@ class Plate:
         if Y: F["sf"] = (r.prop("yield", None, 0) / (vm + 1.0), Y)
         return F
 
-    def push(self, B):
-        """The force with which the supports of these edges push the plate out of the page."""
-        r = self.r; W = self.X.components[1]; sel = np.array(list(W.GetDofs(B)), bool)[:r.mesh.nv]; o = self.at["w"].start; return float(r.reaction[o:o + r.mesh.nv][sel].sum()) - sum(float(Integrate(r.expr(b["k"]) * r.G["w"] * r.we * ds(definedon=B * r.bnd(b["edges"])), r.mesh)) for b in r.bcs("spring"))
+    def lift(self):
+        """How hard the plate pulls on what lies beside it, out of the page and per length."""
+        r = self.r; q = self.qs
+        if self.big: g = grad(r.G["w"]); q = q + r.w * CF((self.sm[0] * g[0] + self.sm[2] * g[1], self.sm[2] * g[0] + self.sm[1] * g[1]))
+        return q
+    def sprung(self, edges):      # what elastic beds along these edges push back with
+        r = self.r; o = 0.0
+        for b in r.bcs("spring"):
+            on = [e for e in b["edges"] if e in edges]
+            if on: o -= float(Integrate(r.expr(b["k"]) * r.G["w"] * r.we * ds(definedon=r.bnd(on)), r.mesh))
+        return o
 
     def bedding(self):      # what soft supports carry
         r = self.r; g, w = r.G["d"], r.G["w"]; o = [0.0, 0.0, 0.0]
@@ -274,7 +279,7 @@ class Plate:
                 vs = list({v.nr for el in mesh.Elements(BND) if el.mat == e for v in el.vertices} & set(I.tolist()))
                 if vs: rows.append(np.c_[np.ones(len(vs)), (P[vs] - o) / L])
             for e in pen:
-                if r.edge_sides(e) & set(ids): a, b = r.seg[e][0]["pts"][0], r.seg[e][0]["pts"][-1]; c = np.array([b[1] - a[1], a[0] - b[0]]); c = c / np.linalg.norm(c); rows.append(np.r_[0, c][None])
+                for v_ in {v.nr for el in mesh.Elements(BND) if el.mat == e for v in el.vertices} & set(I.tolist()): rows.append(np.r_[0, r.across(e, P[v_])][None])
             _, sv, Vt = np.linalg.svd(np.vstack([*rows, np.zeros((3, 3))])); null = Vt[sv < 1e-8]
             if len(null):
                 far = np.abs(null[:, 0]).max() > .9 and len(null) == 3; what = "move out of the page" if far or len(null) == 1 and abs(null[0, 0]) > .95 else "tip over"

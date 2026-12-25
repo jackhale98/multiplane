@@ -337,6 +337,7 @@ class Contact:
         first = None; was = None; e = np.inf; aim = False; next_ = None; seen = set(); single = False; n = 0
         pin = self.drag if drag else self.pin; pinned = np.flatnonzero(pin); lone = bool(len(pinned)); pull = float(np.abs(fv * load).sum()); hold = max(4 * pull / self.safe, 1e-4 * self.stiff); low = min(1e-7 * self.stiff, max(pull / (4 * self.safe), 1e-11 * self.stiff)); base = vec.copy(), self.lam.copy(), self.state.copy(); turns = tries = 0; path = 0.0; before = left_ = 0.0; over = 0; way = None; led = False; self.idle = 0.0; most = 30 if guess is None else 12
         soft = r.metal is not None and not r.metal.law.calm
+        if not r.metal: r.press.Set(load)
         for it in range(600 if lone else 100):
             if soft and it > 45: return False      # metal that yields gains more from a smaller step than from a longer search
             t = time.time(); self.stay = np.where(self.near["on"], self.near["m"], -1) if n > 7 and self.near is not None else None; q = self.look(vec, room); self.stay = None; st = self.states(q, None if was is None else (was, rest))
@@ -466,6 +467,8 @@ class Contact:
                 try: ok = self.carry(*what, drag=True)
                 except (FloatingPointError, EngineError): ok = False
             if ok and self.r.folds(): ok = False
+            if ok and start and M and M.fuss and np.abs(way).max() > .04 and M.strayed() > M.fuss:      # the flow turns too much for one step
+                vec[:], self.lam[:], self.state[:] = keep; self.fixed = None; self.long = False; todo.append(((at[0] + go[0]) / 2, (at[1] + go[1]) / 2)); continue
             if ok and len(todo) == 1: self.flatten(*what)
             if ok:
                 if M: M.commit(); M.along and M.along(go[0])

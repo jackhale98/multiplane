@@ -168,11 +168,11 @@ def loose():
     for s in (204, 209, 1006, 1064, 1100, 5021, 5038, 5175): wrong, d = lumps.check(lumps.lump(s)); holds(f"lump {s}", not wrong, wrong or f"off balance by {d['off']:.1e}, sinks in by {100 * d['sunk']:.2g} % of the movement, {d['seconds']:.1f} s")
 @test
 def wet():
-    """A flap in a channel that the flow pushes on a stop: the push of the fluid has to arrive at the supports."""
+    """A flap in a channel that the flow pushes on a stop: the push of the fluid has to arrive at the supports. At the foot of the flap one point belongs to the channel as well."""
     w = dict(kind="fluid", rho=1000.0, mu=1e-2, k=.6, cp=4180.0, beta=0.0)
     s = [("in", [[0, 20], [0, 0]], 1, 0), ("wa", [[0, 0], [40, 0]], 1, 0), ("fl", [[40, 0], [40, 12]], 1, 2), ("ft", [[40, 12], [41, 12]], 1, 2), ("fr", [[41, 12], [41, 6]], 1, 2), ("to", [[41, 6], [41, 4]], 3, 2), ("fr2", [[41, 4], [41, 0]], 1, 2), ("fb", [[40, 0], [41, 0]], 2, 0), ("wb", [[41, 0], [100, 0]], 1, 0), ("ou", [[100, 0], [100, 20]], 1, 0), ("wt", [[100, 20], [0, 20]], 1, 0), ("st", [[41, 6], [60, 6]], 1, 3), ("se", [[60, 6], [60, 4]], 1, 3), ("sl", [[60, 4], [41, 4]], 1, 3)]
     j = job(s, [("r1", w), ("r2", mat(E=5e6)), ("r3", mat())], [dict(kind="inlet", edges=["in"], U=.05, T=20.0, profile="uniform"), dict(kind="outlet", edges=["ou"], p=0.0), dict(kind="fixed", edges=["fb", "se"])], [P("D", "edge", "Fx", agg="total", edges=["fl", "ft", "fr", "fr2", "st", "se", "sl"]), P("R", "edge", "Rx", agg="total", edges=["fb", "se"])], "strain", 1000.0, 3.0, dict(structure=True, flow=True), contacts=[touch(["to"])])
-    o = solve(j); show("the drag of a flap on a stop", [("at the supports, N", -o["v"]["R"], o["v"]["D"], 1e-6)]); holds("the stop takes some of it", -o["c"][0]["F"][0] > .1 * o["v"]["D"], f"{-o['c'][0]['F'][0]:.3g} of {o['v']['D']:.3g} N")
+    o = solve(j); show("the drag of a flap on a stop", [("at the supports, N", -o["v"]["R"], o["v"]["D"], 1e-5)]); holds("the stop takes some of it", -o["c"][0]["F"][0] > .1 * o["v"]["D"], f"{-o['c'][0]['F'][0]:.3g} of {o['v']['D']:.3g} N")
 @test
 def light():
     """A loose part must find its place under any load, however small, and when the load starts from nothing."""

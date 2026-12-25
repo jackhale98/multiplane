@@ -51,7 +51,7 @@ export const CONDITIONS = {
   hinge: ['structure', 'Resting support', 'Rests on something that keeps the edge at its height but lets it tilt, such as a ledge or a frame.', []],
   roller: ['structure', 'Roller / symmetry', 'Edge can slide along itself but not through its own line. Also use it on a cut through a symmetric part.', []],
   displacement: ['structure', 'Set movement', 'Moves the edge by a known amount. Leave one blank to let that direction move freely.', [['ux', 'Sideways', 'mm', 1, '0', XY, true], ['uy', 'Up', 'mm', 1, '', XY, true], ['uz', 'Towards you', 'mm', 1, '', XY, true]]],
-  pressure: ['structure', 'Pressure', 'Pushes on the edge at right angles.', [['p', 'Pressure', 'MPa', 1e6, '1', XY]]],
+  pressure: ['structure', 'Pressure', 'Pushes on the edge at right angles. With large movement on, it turns along with the edge. For a push that keeps its direction, use a force.', [['p', 'Pressure', 'MPa', 1e6, '1', XY]]],
   force: ['structure', 'Force', 'A total force, spread evenly along the edge. It can also act on a corner or a point.', [['Fx', 'Sideways', 'N', 1, '0', []], ['Fy', 'Up', 'N', 1, '-1000', []], ['Fz', 'Towards you', 'N', 1, '0', []]]],
   traction: ['structure', 'Load per area', 'A load in a set direction, which may vary along the edge.', [['tx', 'Sideways', 'MPa', 1e6, '0', XY], ['ty', 'Up', 'MPa', 1e6, '-1', XY], ['tz', 'Towards you', 'MPa', 1e6, '0', XY]]],
   moment: ['structure', 'Bending moment', 'Turns the edge, as a stiff arm bolted to it would. A plus value stretches the front face and pushes the back face together.', [['M', 'Along the whole edge', 'N·m', 1, '1', []]]],

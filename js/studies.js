@@ -16,17 +16,19 @@ export async function convergence(pool, m, { signal, onone } = {}) {      // the
   const tight = over && variant(pool, m, {}, { signal, opt: { scale: sc[1], adapt: 0, tol: .15 } }).then(r => { if (!r.aborted) onone?.(r, ++n, sc.length + 1); return r; }), rs = await Promise.all(runs), t = await tight; return Object.assign(judge(m, rs, t), { limited });
 }
 export function judge(m, rs, tight) {      // `tight`: the second mesh again with much shorter time steps
-  const ok = rs.filter(r => r.probes), out = { runs: rs, probes: {} }; if (ok.length < 3) return out;
+  const ok = rs.filter(r => r.probes), out = { runs: rs, probes: {} };
   for (const id in m.probes) {
-    const q = ok.map(r => ({ h: r.scale, v: r.probes[id]?.v, dofs: unknowns(r.meta) })).filter(p => Number.isFinite(p.v)); if (q.length < 3) continue;
-    const v = q.map(p => p.v), n = v.length, d1 = Math.abs(v[n - 2] - v[n - 3]), d2 = Math.abs(v[n - 1] - v[n - 2]), ref = Math.max(Math.abs(v[n - 1]), 1e-12), last = d2 / ref, r = q[n - 2].h / q[n - 1].h; let order = d1 > 0 && d2 > 0 ? Math.log(d1 / d2) / Math.log(r) : NaN; let verdict, est = NaN;
-    const mono = Math.sign(v[n - 1] - v[n - 2]) === Math.sign(v[n - 2] - v[n - 3]);
-    const grow = q.slice(1).every((p, i) => Math.abs(p.v) > Math.abs(q[i].v)) && Math.abs(v[n - 1] / v[0]) > 1.12 && !(order > .8);
-    if (last < 1e-6) verdict = 'settled'; else if (grow) verdict = 'growing'; else if (last < .01) verdict = 'settled'; else if (last < .05) verdict = 'close'; else verdict = 'moving';
-    // 1.25x-safe error band on the finest mesh, using the observed order when it is believable
-    const p = mono && order > .5 ? Math.min(order, 4) : 1, band = 1.25 * d2 / (r ** p - 1) / ref; if (mono && order > .5 && verdict !== 'growing') est = v[n - 1] + (v[n - 1] - v[n - 2]) / (r ** p - 1);
-    out.probes[id] = { q, last, order, verdict, est, band: verdict === 'growing' ? Infinity : last < 1e-6 ? 0 : band };
-    const a = rs[1]?.probes?.[id]?.v, b = tight?.probes?.[id]?.v; if (Number.isFinite(a) && Number.isFinite(b)) { const o = out.probes[id]; o.steps = Math.abs(a - b) / ref; if (verdict !== 'growing') { o.band += o.steps; if (o.steps > .05) o.verdict = 'moving'; else if (o.steps > .01 && o.verdict === 'settled') o.verdict = 'close'; } }
+    const q = ok.map(r => ({ h: r.scale, v: r.probes[id]?.v, dofs: unknowns(r.meta) })).filter(p => Number.isFinite(p.v)); if (q.length < 3) { out.probes[id] = { q, verdict: 'unknown', missing: rs.length - q.length, why: rs.find(r => r.error)?.error || ok.map(r => r.probes[id]?.error).find(Boolean) || '', last: NaN, order: NaN, est: NaN, band: Infinity }; continue; }
+    const v = q.map(p => p.v), n = v.length, d = v.slice(1).map((x, i) => x - v[i]), d2 = Math.abs(d[n - 2]), d1 = Math.abs(d[n - 3]), d0 = n > 3 ? Math.abs(d[n - 4]) : NaN, ref = Math.max(Math.abs(v[n - 1]), 1e-12), last = d2 / ref, r = q[n - 2].h / q[n - 1].h;
+    const order = d1 > 0 && d2 > 0 ? Math.log(d1 / d2) / Math.log(r) : NaN, mono = d[n - 2] * d[n - 3] > 0, all = d.every(x => x * d[0] > 0); let verdict, est = NaN;
+    const jump = d0 >= 0 && d1 > 2 * d0 && d1 > 4 * d2 && d1 > .01 * ref;      // still for a while, then a leap: the last small step says little
+    // steps that all go one way and don't get smaller lead nowhere. A tiny drift can be the rounding of the mesh
+    const climb = all && order < .15 && last > .003, away = Math.abs(v[n - 1]) > Math.abs(v[0]); const p = mono ? Math.max(.15, Math.min(order, 4)) : 1; let band = 1.25 * d2 / (r ** p - 1) / ref;
+    if (!mono) band = Math.max(band, 1.25 * Math.abs(v[n - 1] - v[n - 3]) / ref); if (jump) band = Math.max(band, 1.25 * d1 / ref);
+    if (last < 1e-6 && !jump) { verdict = 'settled'; band = 0; } else if (climb || all && away && order < .8 && Math.abs(v[n - 1] / v[0]) > 1.12) verdict = away ? 'growing' : 'moving'; else { const s = Math.max(last, band / 2); verdict = s < .01 ? 'settled' : s < .05 ? 'close' : 'moving'; }
+    if (mono && !jump && order > .15 && verdict !== 'growing') est = v[n - 1] + (v[n - 1] - v[n - 2]) / (r ** p - 1);
+    out.probes[id] = { q, last, order, verdict, est, band: verdict === 'growing' ? Infinity : band, missing: rs.length - q.length };
+    const a = rs[1]?.probes?.[id]?.v, b = tight?.probes?.[id]?.v; if (Number.isFinite(a) && Number.isFinite(b)) { const o = out.probes[id]; o.steps = Math.abs(a - b) / ref; if (verdict !== 'growing') { o.band += o.steps; if (o.steps > .05) o.verdict = 'moving'; else if (o.steps > .01 && o.verdict === 'settled') o.verdict = 'close'; } } else if (tight && !tight.aborted) out.probes[id].untimed = true;
   } return out;
 }
 export async function sensitivity(pool, m, env, names, pct, { signal, onone } = {}) {

@@ -206,13 +206,21 @@ class Metal:
 
     # ---- the past
     def commit(self):
-        self.look(self.vec); p0, p1 = self.past[1], self.new[1]; self.work += self.law.soaked(p0, p1, self.past[2], self.st[3], self.m[2]); self.flowing = bool((p1 > p0).any()); self.past = tuple(q.copy() for q in self.new); self.ez = self.ez1.copy(); self.seen = None; return float((p1 - p0).max(initial=0))
-    def keep(self): return [q.astype(np.float32) for q in (*self.past, self.ez, self.work)] + [None if self.T is None else self.T.vec.FV().NumPy().copy(), None if self.f0 is None else self.f0.copy(), None if self.bc0 is None else self.bc0.copy(), self.hold]
+        self.look(self.vec); p0, p1 = self.past[1], self.new[1]; self.led = self.st[3].copy(), p1 > p0; self.work += self.law.soaked(p0, p1, self.past[2], self.st[3], self.m[2]); self.flowing = bool((p1 > p0).any()); self.past = tuple(q.copy() for q in self.new); self.ez = self.ez1.copy(); self.seen = None; return float((p1 - p0).max(initial=0))
+    def keep(self): return [q.astype(np.float32) for q in (*self.past, self.ez, self.work)] + [None if self.T is None else self.T.vec.FV().NumPy().copy(), None if self.f0 is None else self.f0.copy(), None if self.bc0 is None else self.bc0.copy(), self.r.press.Get(), self.hold]
     def recall(self, k):
-        *p, T, f, b, self.hold = k; a, p, b_, z, w = (q.astype(float) for q in p); self.past = (a, p, b_); self.ez, self.work, self.f0, self.bc0 = z, w, f, b; self.seen = None
+        *p, T, f, b, on, self.hold = k; self.led = None; self.r.press.Set(on); a, p, b_, z, w = (q.astype(float) for q in p); self.past = (a, p, b_); self.ez, self.work, self.f0, self.bc0 = z, w, f, b; self.seen = None
         if T is not None: self.T.vec.FV().NumPy()[:] = T; self.warm = T.copy(); self.props()
     def peek(self):      # what it would be if this movement were final
-        own = self.past, self.ez, self.work.copy(), self.flowing; self.commit(); k = self.keep(); self.past, self.ez, self.work, self.flowing = own; self.seen = None; return k
+        own = self.past, self.ez, self.work.copy(), self.flowing, self.led; self.commit(); k = self.keep(); self.past, self.ez, self.work, self.flowing, self.led = own; self.seen = None; return k
+    fuss = 0.0; led = None      # fuss: how far off the stress may be, as a share of the strength, because a step takes the flow as straight. 0: not asked. led: which way it flowed in the last step, and where
+    def strayed(self):
+        """How far off the stress of this step may be: half the angle by which the flow has turned since the last step, where it goes on flowing."""
+        self.look(self.vec); dp = self.new[1] - self.past[1]
+        if self.led is None: return 0.0
+        i = np.flatnonzero((dp > 0) & self.led[1])
+        if not len(i): return 0.0
+        d = self.st[3][i] - self.led[0][i]; o = .5 * np.sqrt(1.5 * ((d[:, :3] ** 2).sum(1) + 2 * d[:, 3] ** 2)) * np.minimum(1, 30 * self.m[0][i] * dp[i] / self.m[2][i]); return float(np.quantile(o, .98))
     def calm(self, on): self.law.calm = on; self.seen = None      # as if nothing could yield
     def moves(self): return bool((self.new[1] > self.past[1]).any())      # does anything flow?
     def lost(self):
@@ -224,11 +232,12 @@ class Metal:
         if self.axi: f[:, :, 0] += self.Nr * s[:, 2:3]
         f = f.reshape(self.ne, 3, 6, 2).sum(1); f = np.concatenate([f[:, :, 0], f[:, :, 1]], 1); return np.bincount(self.all.reshape(-1), f.reshape(-1), self.n)
     def forget(self):
+        self.r.press.Set(0.0)
         for q in (*self.past, self.ez, self.work): q[:] = 0
-        self.flowing = False; self.peak = 0.0; self.f0 = np.zeros(self.n); self.bc0 = np.zeros(self.n); self.hold = [0.0] * len(self.r.held); self.seen = None
+        self.flowing = False; self.led = None; self.peak = 0.0; self.f0 = np.zeros(self.n); self.bc0 = np.zeros(self.n); self.hold = [0.0] * len(self.r.held); self.seen = None
         if self.T is not None: self.warm = self.cold.copy(); self.mix(0.0)
-    def aim(self): num = self.r.clock.value if self.r.clock else float; self.hold0 = list(self.hold); self.goal = [self.share * num(q[6]) for q in self.r.held]      # where the held points go next
-    def part(self, q): self.hold = [a + q * (b - a) for a, b in zip(self.hold0, self.goal)]; self.mix(q)      # this far on the way from the last moment to the next
+    def aim(self): self.push0 = self.r.press.Get(); num = self.r.clock.value if self.r.clock else float; self.hold0 = list(self.hold); self.goal = [self.share * num(q[6]) for q in self.r.held]      # where the held points go next
+    def part(self, q): self.r.press.Set(self.push0 + q * (self.share - self.push0)); self.hold = [a + q * (b - a) for a, b in zip(self.hold0, self.goal)]; self.mix(q)      # this far on the way from the last moment to the next
     def there(self):
         if self.T is not None: self.warm = self.T.vec.FV().NumPy().copy()
     def mix(self, q):
@@ -289,7 +298,9 @@ class Metal:
                 self.vec[:] = keep; self.seen = None; st *= .25
                 if st < least: self.part(lv); self.f0, self.bc0 = f0 + lv * (fv - f0), b0 + lv * (bc - b0); self.there(); raise Gives(lv, fail)
                 continue
-            self.commit(); lv = to; self.along and self.along(lv); st = min(st * (2 if n < 7 else 1), self.most if not start else 1.0)
+            z = self.strayed() / self.fuss if self.fuss and start else 0.0
+            if z > 1 and to - lv > .02: self.vec[:] = keep; self.seen = None; st = (to - lv) * max(.9 / z, .15); continue
+            st = min((to - lv if z else st) * (max(.5, min(2, .9 / max(z, .01))) if z else 2 if n < 7 else 1), self.most if not start else 1.0); self.commit(); lv = to; self.along and self.along(lv); r.meta["flown"] = r.meta.get("flown", 0) + 1
         self.f0, self.bc0 = fv.copy(), bc.copy(); self.there()
     most = .1; along = None      # along: told how far it got after every small step
     def first(self, fv, bc):
@@ -338,7 +349,7 @@ class Metal:
 
 def slowly(r, times, ready):
     """Loads that change slowly over time: every kept moment follows from the one before."""
-    M, C, q = r.metal, r.contact, r.solid; out, kept, info = [], [], dict(go="time", gives=None, reach=None)
+    M, C, q = r.metal, r.contact, r.solid; out, kept, info = [], [], dict(go="time", gives=None, reach=None); M.fuss = 5 * r.clock.tol
     for i, t in enumerate(times):
         ready(i); f = q["loads"](); r.log(f"moment {i + 1} of {len(times)}")
         try: (C or M).settle(f, 1.0 if i else 0.0)

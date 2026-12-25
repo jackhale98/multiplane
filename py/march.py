@@ -183,7 +183,7 @@ class Solid:
         if not self.adrift and not (calm and self.pair): self.settle(f0)
         if not calm: vec[~self.free] = 0 * vec[~self.free]
         if T is not None: T.vec.FV().NumPy()[:] = hold
-        self.tune(); self.start = np.r_[vec, 0 * vec]; self.metal and self.metal.calm(True); self.a.AssembleLinearization(self.gf.vec); self.K = self.a.mat.CreateMatrix(); g = np.zeros(self.n); self.grips(self.a.mat, g); self.K.AsVector().data = self.a.mat.AsVector(); A = self.K
+        self.tune(); self.start = np.r_[vec, 0 * vec]; self.metal and self.metal.calm(True); self.a.AssembleLinearization(self.gf.vec); self.K = self.a.mat.CreateMatrix(); g = np.zeros(self.n); self.grips(self.a.mat, g); self.K.AsVector().data = self.a.mat.AsVector(); A = self.K; self.felt = hold.copy() if self.warmE and hold is not None else None
         if self.adrift: A = self.K.CreateMatrix(); A.AsVector().data = self.K.AsVector() + (6 / c.end) ** 2 * self.M.mat.AsVector()      # how far it could drift in the time given
         S.solve(A, f0); self.still = 0.0
         for q in np.linspace(0, 1, 9): c.set(q * c.end); d = S.again(self.load() + (self.drawnpull() if self.pair else 0) - f0 + (self.push(vec) if T is not None else 0)); self.still = max(self.still, float(np.abs(self.spread(d)[self.at_()]).max()))
@@ -227,11 +227,16 @@ class Solid:
         if final: self.metal.commit()
         else: self.kept.append(self.metal.peek())
     def far(self, d): k = self.n // 2; nv = self.r.mesh.nv; return float(np.hypot(d[:nv], d[k:k + nv]).max())
+    def warmer(self):
+        """The stiffness, where it changes with the temperature, as it is by now. The damping goes with it."""
+        T = self.r.G["T"].vec.FV().NumPy()
+        if self.felt is None or not np.abs(T - self.felt).max() > 1e-9 * max(float(np.abs(T).max()), 1.0): return
+        t = time.time(); hold = self.vec.copy(); self.felt = T.copy(); self.vec[:] = self.start[:self.n]; self.metal and self.metal.calm(True); self.a.AssembleLinearization(self.gf.vec); self.grips(self.a.mat, np.zeros(self.n)); self.K.AsVector().data = self.a.mat.AsVector(); self.metal and self.metal.calm(False); self.vec[:] = hold; self.r.tick("assemble", t)
     def drag(self, v): return self.al * self.mul(self.M.mat, v) + self.be * self.mul(self.K, v)
     def stage(self, before, h, t, guess):
         r = self.r; r.clock.set(t); f = self.load(); n = self.n; d0, v0 = before[:n], before[n:]; vec = self.vec; vec[:] = guess[:n]
         if self.held_ is None or self.timed: self.held_ = self.held()
-        vec[~self.free] = self.held_[~self.free]; self.tune(); M = self.metal; since = t - self.done; q = 1 / h ** 2 + self.al / h; s = 1 + self.be / h; last = prev = None; base = f; x, was = vec.copy(), None
+        vec[~self.free] = self.held_[~self.free]; self.tune(); self.warmE and self.warmer(); M = self.metal; since = t - self.done; q = 1 / h ** 2 + self.al / h; s = 1 + self.be / h; last = prev = None; base = f; x, was = vec.copy(), None
         if self.pair: f = base + self.tug(x)
         for it in range(20):
             t_ = time.time(); self.a.Apply(self.gf.vec, self.t1); g = self.t1.FV().NumPy() - f; self.grips(None, g); dv = (vec - d0) / h; g += self.mul(self.M.mat, (dv - v0) / h) + self.drag(dv); renew = self.h != h or last is not None and last > .3
@@ -249,7 +254,7 @@ class Solid:
                 gone = self.far(vec - x)
                 if was: self.lasts = max(.7 * self.lasts, gone / was / h ** 2)
                 if self.lasts * h * h * gone > .02 * r.clock.tol * max(self.seen, .2 * self.still) if self.lasts else gone > 0: was = gone; x = vec.copy(); f = base + self.tug(x); continue
-            if not self.big and not (M and (M.look(vec) or M.moves() or self.flows)): break
+            if not self.big and not self.warmE and not (M and (M.look(vec) or M.moves() or self.flows)): break
             e = float(np.abs(d).max()) / max(float(np.abs(vec).max()), 1e-30)
             if not math.isfinite(e): self.h = None; raise FloatingPointError
             if e < 1e-7: break
@@ -258,14 +263,15 @@ class Solid:
         if self.big and r.folds(): self.h = None; raise FloatingPointError
         return np.r_[vec, (vec - d0) / h]
     def judge(self, err, u):
-        n = self.n; self.seen = max(self.seen, float(np.abs((u[:n] - self.start[:n])[self.at]).max())); d = self.S.again(self.mul(self.M.mat, err[:n]) * (1 / self.h ** 2 + self.al / self.h)); return float(np.abs(self.spread(d)[self.at]).max()) / max(self.seen, .2 * self.still, .2 * self.set_, 1e-14) / (.2 * self.r.clock.tol)
+        n = self.n; self.seen = max(self.seen, float(np.abs((u[:n] - self.start[:n])[self.at]).max())); d = self.S.again(self.mul(self.M.mat, err[:n]) * (1 / self.h ** 2 + self.al / self.h)); e = float(np.abs(self.spread(d)[self.at]).max()) / max(self.seen, .2 * self.still, .2 * self.set_, 1e-14) / (.2 * self.r.clock.tol)
+        return max(e, min(self.metal.strayed() / (5 * self.r.clock.tol), 4) ** 3) if self.metal else e      # metal that yields: does the flow turn too much for one step?
     def run(self):
         c = self.r.clock; M = self.metal; self.flows = False; self.kept = [M.peek()] if M else []; self.t, self.X, self.dX = march(c, self.start, self.stage, self.judge, "movement at", ready=self.ready if M else None, mark=self.mark if M else None); c.info["movement at"]["f1"] = self.f1; c.info["movement at"]["matrices"] = self.made
     def show(self, i):
         n = self.n
         if self.pair: self.pair.pull(self.X[i][:n], 0)
         if self.metal: self.metal.recall(self.kept[i])
-        self.vec[:] = self.X[i][:n]; f = self.loads(); self.finish(f - self.mul(self.M.mat, self.dX[i][n:]) - self.drag(self.X[i][n:])); self.r.loadvec = f; self.metal and self.metal.show()
+        self.vec[:] = self.X[i][:n]; self.warmE and self.warmer(); self.r.between = i < len(self.X) - 1; f = self.loads(); self.finish(f - self.mul(self.M.mat, self.dX[i][n:]) - self.drag(self.X[i][n:])); self.r.loadvec = f; self.metal and self.metal.show()
 
 
 # ------------------------------------------------------------------ the whole story
@@ -376,6 +382,7 @@ def story(r):
     for i in [last, *range(last)]:
         if i != last: show(i)
         c.log(f"results {i + 1} of {n}")
+        if r.life and not way and times[i] >= float(job["life"].get("since", 0)) * (1 - 1e-9): r.life.round.add(i)
         for k in names:
             q = r.arr[k][at] if k in RAW else r.arr[k][at][one]
             if k in kept: kept[k][i] = q
@@ -383,7 +390,7 @@ def story(r):
         if r.metal: r.metal.tell(i, last)
         t = time.time(); got = r.measure()
         if i == 0 and m:      # nothing has moved yet at the very first instant; what flows is taken from the first stage
-            show(0, X=m["first"][0]); got = [b if p["qty"] in FLOWS and p.get("agg") == "total" else a for p, a, b in zip(job["probes"], got, r.measure())]
+            r.between = True; show(0, X=m["first"][0]); r.between = False; got = [b if p["qty"] in FLOWS and p.get("agg") == "total" else a for p, a, b in zip(job["probes"], got, r.measure())]
         for q in got:
             s = series[q["id"]]; s["v"][i] = q.get("value"); s["at"][i] = q.get("at")
             if "error" in q: s["error"] = q["error"]
@@ -407,6 +414,8 @@ def story(r):
         if off: ends = r.metal.free, r.held; show(info["full"])
         r.meta["ccx"] = r.ccx_deck(ends if off else None)
         if off: show(last)
-    if lean: return {"meta": r.meta, "arrays": {}, "run": r}
+    if r.life: import life; look = lambda q: life.add(r, q, at)
+    else: look = lambda q: q
+    if lean: return look({"meta": r.meta, "arrays": {}, "run": r})
     out = {k: (v[at].astype(np.float32) if k != "region" else v[v > -2]) for k, v in r.arr.items()}; r.arr = out if r.open else r.arr
-    return {"meta": r.meta, "arrays": out | {"~" + k: q.reshape(-1) for k, q in kept.items()} | {"~map": back.astype(np.int32).reshape(-1)}, "run": r}
+    return look({"meta": r.meta, "arrays": out | {"~" + k: q.reshape(-1) for k, q in kept.items()} | {"~map": back.astype(np.int32).reshape(-1)}, "run": r})

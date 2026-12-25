@@ -231,9 +231,13 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/lumps.py 0 60` | Random parts that touch. Give the first and last number, and `kinds`, `lumps` or `rounded` to run only those |
 | `python3 test/yielding.py` | Metal that yields: pull tests, bending and springback, limit loads, cycles, heat, contact, swinging, hardness. Add part of a test's name to run only that |
 | `node test/metal.mjs` | Strength curves from data sheets, formulas in time, and yielding in the app with mouse and touch. Add `curves`, `time` or `app` to run only that |
+| `python3 test/review.py` | What an independent review of the solver found wrong, kept as tests: cooling parts with mass, totals at edges that meet, joints, turning pressure, heat from shear, the CalculiX file (needs `ccx`). Add names to run only those |
+| `node test/review.mjs` | The same for the app: when the mesh check may say it passed, impossible inputs, and the warnings that were missing |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`). Add `touch` for random parts that touch, `yield` for random parts that yield and are let go, `dent` for both at once |
 
-The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
+The app and almost all of its tests were written by an AI. A second AI of the same kind, which hadn't worked on the solver, then checked what is built on top of NGSolve with references of its own. It found 16 problems; each is now fixed or gets a warning in the app, and `test/review.py` and `test/review.mjs` keep it that way. No engineer has reviewed the app yet.
+
+The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` and `review.mjs` need `PY` set to the Python that has NGSolve.
 
 ## Limits
 
@@ -249,6 +253,10 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 - Contact: see [Parts that touch](#parts-that-touch) for what it leaves out.
 - Flow and heat push on the structure, but the moving structure does not change the flow.
 - CalculiX is export only. It models a thin plate as a 3D slab, so where a part is about as thick as it is wide, an exported plate comes out a few percent stiffer and its peaks differ. The gap shrinks with thinner plates and finer meshes.
+- Alternating currents and voltages push with the average force of a swing, and stress, movement and the safety factor belong to that average. At the top of each swing the force can be twice as high. The app says so.
+- The flow in the page gives the pressure that comes from movement. The weight of a fluid at rest is left out; the app offers to add it as a pressure on the walls.
+- Half a model on a symmetry line only shows shapes that are symmetric, so it can miss the lowest frequency or buckling load.
+- Where a joint between two materials comes out at the surface, the stress has no true value either. The app marks that place.
 - Stresses at sharp inside corners, and right at a point that is pushed or held, have no true value. The app marks them. Round the corner, use a short edge instead of the point, or measure a little way off.
 
 ## Licence
