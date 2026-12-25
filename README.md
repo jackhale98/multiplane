@@ -39,6 +39,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `py/charges.py`, `js/statics.js`, `js/lines.js` | Electric fields of electrodes and charge, their panels, and their field lines |
 | `py/moving.py`, `js/gaps.js` | Parts that move in the field that pulls on them, and the point where a gap snaps shut |
 | `py/contact.py`, `js/contact.js` | Parts that press on each other, slide and come apart |
+| `py/yielding.py`, `js/metal.js`, `js/yields.js` | Metal that yields: the rule it follows, the strength curve from a data sheet, and its panels |
 | `py/march.py`, `js/time.js`, `js/clock.js` | Steps through time, how a load varies, and the time bar |
 | `py/plates.py`, `js/sheet.js`, `js/tilt.js` | Plates that bend out of the page, and the tilted view of them |
 | `py/modes.py`, `js/shapes.js` | Natural frequencies and buckling, and how they are named and drawn |
@@ -164,9 +165,27 @@ Checked against textbook answers: cylinders and a ball pressed on a flat (highes
 
 It does not cover natural frequencies, buckling, parts that swing with their own mass, bending plates or beams. Each part needs a support, or contact and friction that hold it. A gap that closes doesn't let more heat or current through, and with contact the pull of a magnet or a voltage keeps to the shape as drawn.
 
+## Metal that yields
+
+Switch on *Metal can yield* in Set up when a part is loaded past its yield strength. It then stretches for good, hardens as it does, and passes the load on to its neighbours. Choose what the load does:
+
+- **It is put on.** The part at full load, and how it got there.
+- **It is put on, then taken off.** What stays: the bend, and the stress locked in.
+- **It rises until the part gives way.** The most it can carry, and how it folds.
+
+Each solid says what it does past its yield strength: keep the same strength, harden along a line, harden up to the tensile strength on its data sheet, or follow a tensile test you paste. A material can also be marked as one that cracks, and then stays elastic. The library has typical values; use the ones of your batch where it matters. For loads that go back and forth, set how much of the hardening moves along with the load, so that metal pulled one way yields sooner the other way.
+
+It works together with contact, heat, flow, the pull of magnets and voltage, and loads that change over time, with or without the mass of the part. Strength can fall with temperature. The results are a play bar for the load, the load at which it starts to yield and gives way, the stretch that stays, the stress locked in and the work soaked up.
+
+Checked against answers worked out by hand: a bar in a pull test, a thin plate pulled two ways at once, a strip bent and let go, thick tubes, notched strips, frames that fold, a bar pulled back and forth, a held bar heated and cooled, a bar under a ram, and a mass bouncing on a bar that yields. Bars, tubes, springback and heat come within 0.5%, and the loads at which notched strips and frames give way within 1 to 5% of the simple theory for them. A ball pressed into 6061-T6 aluminium gives a Brinell hardness of 98; data sheets say 95.
+
+Twenty-four parts of random shape, load and metal were compared with CalculiX, point by point, half of them let go again. The movement differs by at most 0.3% of its largest value in long and round parts, by 0.5% in thin plates of metal that hardens, and by 1.4% in thin plates of metal that keeps its strength. CalculiX treats a thin plate as a solid slab, which is a little too stiff in the narrow bands where such metal yields; plates pulled two ways at once match the sum by hand exactly. The stress locked in after letting go differs by up to 4% of its peak. For random parts that touch and yield, CalculiX finds an answer for about one pair in three; in those the movement differs by at most 0.5% on average, and by 2% at the worst point.
+
+It covers thin plates, long parts and round parts, with metal that yields the same way in every direction. It doesn't cover cracks, wear, fatigue, creep, or strength that depends on speed. Bending plates and beams stay elastic, and natural frequencies and buckling are for metal that springs back. To find the load where a slender part buckles and yields together, switch on *Large movement* and raise the load until it gives way.
+
 ## Change over time
 
-Choose *Over time* in Set up, say how long to follow it, and choose how each load changes: it ramps, is on for a while, goes on and off, swings back and forth, or follows a table you paste. A formula can also use `t`, the time in seconds.
+Choose *Over time* in Set up, say how long to follow it, and choose how each load changes: it ramps, is on for a while, goes on and off, swings back and forth, or follows a table you paste. A formula can also use `t`, the time in seconds; the solver finds the instants where it bends or leaps.
 
 - **Heat**: how fast a part warms up and cools down, with heat capacity, moving fluid and radiation.
 - **Flow**: starting, stopping and swirling flow in the page.
@@ -195,7 +214,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/validate.py` | Published and closed-form answers, native NGSolve |
 | `node test/browser-bench.mjs` | The same answers inside Chromium |
 | `node test/points.mjs` | Placing points, loads and supports on points and corners, and that every arrow points the way the solver pushes |
-| `python3 test/systems.py` | Thirty-three systems unlike the examples: several solids, several fluids, separate bodies, parts that touch, flow through the page. Known answers, and heat and force balances |
+| `python3 test/systems.py` | Thirty-six systems unlike the examples: several solids, several fluids, separate bodies, parts that touch, metal that yields, flow through the page. Known answers, and heat and force balances |
 | `python3 test/shapes.py` | Frequencies and buckling: textbook answers, and CalculiX on the same mesh and as 3D beams (needs `ccx`). Add `known`, `flat` or `beams` to run one part |
 | `python3 test/bending.py` | Plates: textbook answers, and CalculiX with shells and with a 3D model (needs `ccx`). Add part of a group's name to run only that |
 | `python3 test/magnets.py` | Magnetics: textbook answers, mirror lines, heat and stress from a coil, and the same magnet in GetDP (needs `getdp`). Add part of a group's name to run only that |
@@ -205,9 +224,11 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/gaps.py` | Gaps that close: the same parts drawn in their moved place, beam theory, and a mass on a spring. Add part of a test's name to run only that |
 | `python3 test/contact.py` | Parts that touch: textbook answers, the same problem set up in other forms, snap hooks made at random. Add part of a test's name to run only that |
 | `python3 test/lumps.py 0 60` | Random parts that touch. Give the first and last number, and `kinds`, `lumps` or `rounded` to run only those |
-| `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`). Add `touch` for random parts that touch |
+| `python3 test/yielding.py` | Metal that yields: pull tests, bending and springback, limit loads, cycles, heat, contact, swinging, hardness. Add part of a test's name to run only that |
+| `node test/metal.mjs` | Strength curves from data sheets, formulas in time, and yielding in the app with mouse and touch. Add `curves`, `time` or `app` to run only that |
+| `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`). Add `touch` for random parts that touch, `yield` for random parts that yield and are let go, `dent` for both at once |
 
-The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The three browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
+The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
 
 ## Limits
 
@@ -219,10 +240,10 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 - Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
 - Plates are flat to begin with: no curved shells, folds or one-sided ribs. Magnetics and electrostatics don't work on them.
 - Frequencies and buckling: round parts that go oval are not covered. A beam has the same section and bending moment all along, no twisting load, and doesn't bend under its own weight. Fluid pressure is not passed to it.
-- Elastic materials. No plasticity, wear or fatigue.
+- Metal: see [Metal that yields](#metal-that-yields) for what it leaves out. No wear, fatigue or cracks.
 - Contact: see [Parts that touch](#parts-that-touch) for what it leaves out.
 - Flow and heat push on the structure, but the moving structure does not change the flow.
-- CalculiX is export only. It models a thin plate as a 3D slab, so an exported plate can show peaks a few percent different from the ones here. The gap shrinks with thinner plates and finer meshes.
+- CalculiX is export only. It models a thin plate as a 3D slab, so where a part is about as thick as it is wide, an exported plate comes out a few percent stiffer and its peaks differ. The gap shrinks with thinner plates and finer meshes.
 - Stresses at sharp inside corners, and right at a point that is pushed or held, have no true value. The app marks them. Round the corner, use a short edge instead of the point, or measure a little way off.
 
 ## Licence

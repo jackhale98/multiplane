@@ -84,7 +84,7 @@ def rides(seed, n=24):
 def rolls():
     for name, fine, kw in (("cylinder", .02, {}), ("cylinder, large movements", .02, dict(big=True)), ("cylinder on something ten times stiffer", .03, dict(P1=1e6, E2=2e12)), ("ball", .03, dict(P1=500, mode="axi"))):
         P1 = kw.get("P1", 2e5); a, p0 = byhertz(P1, E2=kw.get("E2", 200e9), ball="mode" in kw); o = solve(hertz(fine=fine, **kw)); c = o["c"][0]; k = o["run"].contact; x = k.xl[:k.nl, 0] * 1e3; e = p0 * np.sqrt(np.maximum(1 - (x / a) ** 2, 0)); e = np.abs(k.lam[:k.nl, 0] - e)[np.abs(np.abs(x) - a) > 1.5 * fine].max() / p0
-        show(name, [("highest pressure, MPa", c["pmax"] / 1e6, p0 / 1e6, .015), ("half width, mm", c["length"], a, 1.1 * fine / a), ("force, N", abs(c["F"][1]), P1 * (1 if "mode" in kw else .5), 1e-6), ("pressure anywhere but at the rim, part of the highest", 1 + e, 1, .025), ("measured", o["v"]["pm"], c["pmax"], 1e-9)])
+        show(name, [("highest pressure, MPa", c["pmax"] / 1e6, p0 / 1e6, .015), ("half width, mm", c["length"], a, .35 * fine / a), ("force, N", abs(c["F"][1]), P1 * (1 if "mode" in kw else .5), 1e-6), ("pressure anywhere but at the rim, part of the highest", 1 + e, 1, .025), ("measured", o["v"]["pm"], c["pmax"], 1e-9)])
 @test
 def shrunk():
     for name, kw in (("thin", {}), ("long", dict(mode="strain")), ("round about an axis", dict(mode="axi")), ("with friction", dict(mu=.2)), ("large movements", dict(big=True)), ("shaft that grows with heat", dict(d=-.02, grow=100.0))):
@@ -173,6 +173,23 @@ def wet():
     s = [("in", [[0, 20], [0, 0]], 1, 0), ("wa", [[0, 0], [40, 0]], 1, 0), ("fl", [[40, 0], [40, 12]], 1, 2), ("ft", [[40, 12], [41, 12]], 1, 2), ("fr", [[41, 12], [41, 6]], 1, 2), ("to", [[41, 6], [41, 4]], 3, 2), ("fr2", [[41, 4], [41, 0]], 1, 2), ("fb", [[40, 0], [41, 0]], 2, 0), ("wb", [[41, 0], [100, 0]], 1, 0), ("ou", [[100, 0], [100, 20]], 1, 0), ("wt", [[100, 20], [0, 20]], 1, 0), ("st", [[41, 6], [60, 6]], 1, 3), ("se", [[60, 6], [60, 4]], 1, 3), ("sl", [[60, 4], [41, 4]], 1, 3)]
     j = job(s, [("r1", w), ("r2", mat(E=5e6)), ("r3", mat())], [dict(kind="inlet", edges=["in"], U=.05, T=20.0, profile="uniform"), dict(kind="outlet", edges=["ou"], p=0.0), dict(kind="fixed", edges=["fb", "se"])], [P("D", "edge", "Fx", agg="total", edges=["fl", "ft", "fr", "fr2", "st", "se", "sl"]), P("R", "edge", "Rx", agg="total", edges=["fb", "se"])], "strain", 1000.0, 3.0, dict(structure=True, flow=True), contacts=[touch(["to"])])
     o = solve(j); show("the drag of a flap on a stop", [("at the supports, N", -o["v"]["R"], o["v"]["D"], 1e-6)]); holds("the stop takes some of it", -o["c"][0]["F"][0] > .1 * o["v"]["D"], f"{-o['c'][0]['F'][0]:.3g} of {o['v']['D']:.3g} N")
+@test
+def light():
+    """A loose part must find its place under any load, however small, and when the load starts from nothing."""
+    for F in (5e-3, 5.0): o = solve(pin(F=F)); show(f"a loose pin pulled with {F:g} N", [("held with, N", -o["v"]["Ry"], F, 1e-5)])
+    j = pin(F=["*", 5000.0, T]); j["time"] = dict(end=1.0, frames=5, stops=[]); o = solve(j); t = o["meta"]["clock"]["times"]; R = o["meta"]["series"]["Ry"]["v"]; show("a loose pin, load from nothing up", [(f"held with after {a:g} s, N", -b, 5000 * a, 1e-5) for a, b in zip(t[1:], R[1:])])
+@test
+def growing():
+    """The pull of a coil whose current grows evenly goes with its square, at every moment."""
+    import magnets as g
+    def pot(I, time=None):
+        V = lambda a, b: [list(a), list(b)]; s = [(n, V(a, b), l, r) for n, a, b, l, r in (("b", (0, -5), (30, -5), 1, 0), ("b", (30, -5), (30, 0), 1, 0), ("b", (30, 0), (28, 0), 1, 0), ("j", (28, 0), (24, 0), 1, 3), ("b", (24, 0), (0, 0), 1, 0), ("ax", (0, 0), (0, -5), 1, 0), ("o", (28, 0), (28, 12), 3, 0), ("k", (28, 12), (24, 12), 3, 0), ("o", (24, 12), (24, 0), 3, 0),
+            ("p", (30, 12.05), (30, 16), 4, 0), ("p", (30, 16), (0, 16), 4, 0), ("ax", (0, 16), (0, 12.05), 4, 0), ("p", (0, 12.05), (24, 12.05), 4, 0), ("k2", (24, 12.05), (28, 12.05), 4, 0), ("p", (28, 12.05), (30, 12.05), 4, 0))] + g.box("c", 10, 2, 16, 8, 2)
+        steel = dict(kind="solid", E=205e9, nu=.29, mur=1000, k=50, rho=7850, cp=460, alpha=0); cu = dict(kind="solid", E=120e9, nu=.34, k=400, rho=8900, cp=385, alpha=0)
+        j = job(s, [("r1", steel), ("r2", cu), ("r3", dict(cu, E=70e9)), ("r4", steel)], [dict(kind="fixed", edges=["b", "c0", "c1", "c2", "c3"])], [P("q", "contact", "squeeze", of="k1")], "axi", 1.0, 2, dict(magnetic=True, structure=True), magnetics=dict(coils=[dict(id="k", N=100, I=I, fill=.6, parts=[dict(region="r2", way=1)])], magnets={}, outside=[0, 0]), contacts=[dict(id="k1", edges=["k", "k2"], mu=0.0)])
+        if time: j["time"] = time
+        return j
+    full = solve(pot(20.0))["v"]["q"]; o = solve(pot(["*", 20.0, T], dict(end=1.0, frames=4, stops=[]))); show("a plate pulled on a ring by a growing current", [(f"pressed with after {a:g} s, N", b, full * a * a, 2e-3) for a, b in zip(o["meta"]["clock"]["times"][1:], o["meta"]["series"]["q"]["v"][1:])])
 @test
 def refuses():
     j = blocks(); j["modes"] = dict(freq=True, buckling=False, count=3); told("natural frequencies", "contact", j)

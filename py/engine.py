@@ -130,8 +130,8 @@ class DirectSolver:
         DirectSolver.last = self; res = FAST.solve(val, b, x)          # relative residual of the scaled system, recomputed from the matrix itself
         if not 0 <= res < 1e-7:
             if self.still is None or not np.isfinite(x).all(): return None
-            full = np.zeros(len(r) - 1); full[self.idx] = x; left = b - np.bincount(np.repeat(np.arange(len(r) - 1), np.diff(r)), v * full[c], len(r) - 1)[self.idx]
-            if not (np.abs(left) <= self.still(x)).all(): return None
+            full = np.zeros(len(r) - 1); full[self.idx] = x; row = np.repeat(np.arange(len(r) - 1), np.diff(r)); part = v * full[c]; left = b - np.bincount(row, part, len(r) - 1)[self.idx]
+            if not (np.abs(left) <= self.still(x) + 3e-14 * np.bincount(row, np.abs(part), len(r) - 1)[self.idx]).all(): return None      # what is left may be as large as the rounding in the terms it is the difference of
             res = 0.0
         self.worst = max(self.worst, res); self.fill = int(FAST.fill()); return x
 
@@ -175,7 +175,7 @@ class DirectSolver:
                 if ne <= 1e-13 * np.linalg.norm(g) or not ne < 0.5 * last: break
                 y += lu.solve(e); last = ne
             res = np.linalg.norm(g - C @ y) / max(np.linalg.norm(g), 1e-300)
-            if np.isfinite(res) and (res < 1e-7 or self.still is not None and (np.abs((g - C @ y) / dr[q]) <= self.still((dc * np.r_[y][np.argsort(q)]))[q]).all()):
+            if np.isfinite(res) and (res < 1e-7 or self.still is not None and (np.abs((g - C @ y) / dr[q]) <= self.still((dc * np.r_[y][np.argsort(q)]))[q] + 3e-14 * (abs(C) @ np.abs(y)) / dr[q]).all()):
                 self.worst = max(self.worst, res); self.fill = int(lu.nnz)
                 def redo(b):
                     g = (dr * b)[q]; y = lu.solve(g)
@@ -260,7 +260,7 @@ class Smooth:
 
 class Run:
     def __init__(self, job, log=lambda *a: None):
-        self.job, self.log, self.t0, self.time = job, log, time.time(), {}; self._own = self.twin = self.contact = None; self.clock = None; self.smooth = []; self.brisk = 0.0; self.frozen = False; self.still = None; self.rate = None; self.mp = None      # frozen: one moment of a longer story
+        self.job, self.log, self.t0, self.time = job, log, time.time(), {}; self._own = self.twin = self.contact = self.metal = None; self.calm = False; self.judge = None; self.clock = None; self.smooth = []; self.brisk = 0.0; self.frozen = False; self.still = None; self.rate = None; self.mp = None      # frozen: one moment of a longer story
         self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0; self.partners = []; self.est = None; self.shape = self.pair = None      # partners: fields that take turns with the temperature
         self.dom = {d["id"]: d for d in job["domains"]}
         ph = job["physics"]
@@ -846,14 +846,13 @@ class Run:
         t = time.time(); mesh, w, we = self.mesh, self.w, self.we; ids = self.solids; D = self.mats(ids); T = self.warmth(); num = self.clock.value if self.clock else float
         fx, fy, pen = [], [], []
         for b in self.bcs("fixed"): fx += b["edges"]; fy += b["edges"]
-        for b in self.bcs("displacement"):
-            if b.get("ux") is not None: fx += b["edges"]
-            if b.get("uy") is not None: fy += b["edges"]
+        moved = [(k, b) for b in self.bcs("displacement") for k in (0, 1) if b.get(("ux", "uy")[k]) is not None]
         for e in self.edges_of("roller"):
             ax = self.edge_normal_axis(e); (fx if ax == "x" else fy if ax == "y" else pen).append(e)
         if self.axi: fx += [e for e in self.seg if self.on_axis(e)]
         sol = lambda es: [e for e in es if self.edge_sides(e) & set(ids)]
-        fx, fy, pen = sol(fx), sol(fy), sol(pen)
+        still = [set(sol(fx)), set(sol(fy))]; moved = [(k, sol(b["edges"])) for k, b in moved]
+        fx, fy, pen = (sorted(still[i].union(*(es for k, es in moved if k == i))) for i in (0, 1)), None, sol(pen); (fx, fy) = fx
         V = VectorH1(mesh, order=2, definedon=D, dirichletx="|".join(fx) or "__none__", dirichlety="|".join(fy) or "__none__")
         self.V = V; free = np.array(list(V.FreeDofs()), bool); gf = GridFunction(V); self.G["d"] = gf; h_ = V.ndof // 2; self.held = []      # held points: a spring far stiffer than the part
         for b in self.points_of("fixed", "displacement"):
@@ -862,6 +861,8 @@ class Run:
                 for k, g_ in enumerate((0.0, 0.0) if b["kind"] == "fixed" else (b.get("ux"), b.get("uy"))):
                     if g_ is not None: self.held.append((b["id"], p, k, n_ + k * h_, s_, K, (["*", self.expr_at(g_, p), MM] if uses(g_, "t") else self.number(g_, p) * MM) if b["kind"] == "displacement" else 0.0))
         adrift = self.adrift(V, free, pen); touch = bool(self.job.get("contacts")); loose = next((q[1] for q in adrift), None)
+        import yielding; flows = yielding.wanted(self); metal = self.metal = yielding.Metal(self, V, gf, flows, T) if flows else None
+        if metal and T is not None: T = metal.T      # everything warms up at the same pace
         E, nu = self.prop("E", T), self.prop("nu", T); Tref = float(self.job.get("Tref", 20))
         self.dT = (T - Tref) if T is not None else CF(0); al = self.prop("alpha", T)
         lamb, mu = E * nu / ((1 + nu) * (1 - 2 * nu)), E / (2 * (1 + nu)); stress = self.job["mode"] == "stress"
@@ -879,7 +880,8 @@ class Run:
         u, v = V.TnT(); s2, hz = sigma(u, Grad(u)); lam = Parameter(1.0)
         a = BilinearForm(V); Fd = Id(2) + Grad(u)
         inner = InnerProduct((Fd * s2) if big else s2, Grad(v)) + (hz * (v[0] / x) * ((1 + u[0] / x) if big else 1) if self.axi else 0)
-        a += (inner * w * dx(definedon=D)).Compile()
+        a += (inner * w * dx(definedon=D if not metal else self.mats([d for d in ids if d not in flows]))).Compile()
+        if metal: a += 0 * InnerProduct(Grad(u), Grad(v)) * dx(definedon=D)
         self.yields = {}      # supports that are part of the stiffness, rollers on slanted edges and springs: how hard they push back
         for e in pen: k_ = 1e4 * self.maxprop("E") / specialcf.mesh_size; m = specialcf.normal(2); a += k_ * (u * m) * (v * m) * we * ds(definedon=self.bnd([e])); self.yields[e] = ("roller", lambda d, k_=k_, m=m: k_ * (d * m) * m)
         for b in self.bcs("spring"):
@@ -911,10 +913,14 @@ class Run:
         vec = gf.vec.FV().NumPy(); xy1 = dof_xy(H1(mesh, order=2, definedon=D)); S = DirectSolver(np.flatnonzero(free), np.vstack([xy1, xy1]))
         def held():      # movements that are set
             if not items: return np.zeros(V.ndof)
-            tmp = GridFunction(V); tmp.Set(mesh.BoundaryCF({e: c for es, c in items for e in es}, default=CF((0, 0))), definedon=self.bnd([e for es, _ in items for e in es])); return tmp.vec.FV().NumPy().copy()
-        warmE = self.warm_stiff(); grips, finish, settle = self.driver(a, gf, free, S, held, big, warmE)
-        if touch: import contact; self.contact = c_ = contact.Contact(self, V, gf, free, S, a, grips, finish, held, big, warmE, [q[0] for q in adrift]); loose = c_.unheld(adrift); settle, finish = c_.settle, c_.finish
+            tmp = GridFunction(V); tmp.Set(mesh.BoundaryCF({e: c for es, c in items for e in es}, default=CF((0, 0))), definedon=self.bnd([e for es, _ in items for e in es])); return tmp.vec.FV().NumPy() * (metal.share if metal else 1.0)
+        warmE = self.warm_stiff()
+        if metal: metal.a = a; a = metal
+        grips, finish, settle = self.driver(a, gf, free, S, held, big, warmE)
+        if metal: settle = metal.wire(metal.a, free, S, held, grips, warmE).settle
+        if touch: import contact; self.contact = c_ = contact.Contact(self, V, gf, free, S, a, grips, finish, held, big, warmE, [q[0] for q in adrift]); loose = c_.unheld(adrift); finish_ = finish; settle, finish = c_.settle, c_.finish
         if self.clock:
+            self.supports = dict(still=still, moved=moved, pen=pen, grow=lambda f2, S2, loose: contact.Contact(self, V, gf, f2, S2, a, grips, finish_, held, big, warmE, loose))
             if loose and (not self.clock.inertia or self.clock.settled.get("structure")): raise loose      # with mass of its own a part may move off freely
             self.loaded = True; self.meta["dofsS"] = int(free.sum()); self.tick("setup", t); self.solid = dict(a=a, V=V, free=free, vec=vec, gf=gf, S=S, loads=loads, settle=settle, finish=finish, held=held, grips=grips, own=own, adrift=bool(loose), warmE=warmE, big=big, D=D, w=w)
         else:
@@ -929,7 +935,12 @@ class Run:
         Fg = Id(2) + Grad(gf); s2, hz = sigma(gf, Grad(gf))
         if big: J = Det(Fg) * (1 if not self.axi else (1 + gf[0] / x)); s2 = 1 / J * Fg * s2 * Fg.trans; hz = hz * ((1 + gf[0] / x) ** 2 / J if self.axi else 1 / J)
         self.sig = CF((s2[0, 0], s2[1, 1], s2[0, 1], hz)); self.Emod = E; self.numod = nu
+        if metal: metal.show(); self.sig = CF(tuple(mesh.MaterialCF({d: metal.shown[i] for d in flows}, default=self.sig[i]) for i in range(4)))
 
+    def finer(self, mark):
+        self.log(f"refining {int(mark.sum())} of {len(mark)} triangles")
+        for e, m in zip(self.mesh.Elements(VOL), mark): self.mesh.SetRefinementFlag(ElementId(e), bool(m))
+        self.mesh.Refine(); self.mesh.Curve(2)
     def warm_stiff(self): return "T" in self.G and any(uses(self.dom[d]["mat"].get(k), "T") for d in self.solids for k in ("E", "nu"))
 
     def driver(self, a, gf, free, S, held, big, warmE, dims=2, line=False):
@@ -938,14 +949,14 @@ class Run:
         if big and dims == 2: J = Det(Id(2) + Grad(gf)); at = self.mesh.MapToAllElements(IntegrationRule([(1 / 6, 1 / 6), (2 / 3, 1 / 6), (1 / 6, 2 / 3)], [1 / 6] * 3), VOL)
         self.folds = (lambda: bool((np.array(J(at)) <= 0).any())) if big and dims == 2 else lambda: False      # is any of it turned inside out? The equations have such answers too, but nothing real looks like that
         def grips(m, r, tgt=1.0):
-            for _, _, _, n_, s_, K, g_ in self.held:
-                r[n_] += K * (s_ @ vec[n_] - num(g_) * tgt) * s_
+            for (_, _, _, n_, s_, K, g_), want in zip(self.held, self.metal.hold if self.metal else [None] * len(self.held)):
+                r[n_] += K * (s_ @ vec[n_] - (num(g_) * tgt if want is None else want)) * s_
                 if m is not None:
                     for i_, a_ in zip(n_, s_):
                         for j_, b_ in zip(n_, s_): m[int(i_), int(j_)] = m[int(i_), int(j_)] + K * a_ * b_
         def finish(fv):
             a.Apply(gf.vec, res); self.reaction = res.FV().NumPy() - fv; self.grip = {}
-            for id_, p, k, n_, s_, K, g_ in self.held: self.grip.setdefault(id_, [0.0] * dims)[k] -= K * float(s_ @ vec[n_] - num(g_))
+            for (id_, p, k, n_, s_, K, g_), want in zip(self.held, self.metal.hold if self.metal else [None] * len(self.held)): self.grip.setdefault(id_, [0.0] * dims)[k] -= K * float(s_ @ vec[n_] - (num(g_) if want is None else want))
         def brake(r, d, load, tgt):
             """How much of a step to take. A thin sheet is soft until it stretches, so the first guess can be millions of times too far. What is left
             of the push along the step is a cubic in its length, and its slope at the start is known."""
@@ -1079,6 +1090,7 @@ class Run:
             def energy(q): return ((q[0] ** 2 + q[1] ** 2 + q[3] ** 2 - 2 * nu * (q[0] * q[1] + q[1] * q[3] + q[0] * q[3])) / E + 2 * (1 + nu) / E * q[2] ** 2) * w * dx(definedon=D)
             et = np.array(Integrate(energy(e), mesh, element_wise=True)); tot = Integrate(energy(r), mesh)
             self.err["structure"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
+            if self.metal: self.R["ep"] = project([self.metal.ep], 1, self.metal.ids)[0]
         mesh = self.mesh
         if self.on["heat"]:
             allr = [d["id"] for d in self.job["domains"]]; k = self.conductivity(); q = -k * grad(self.G["T"])
@@ -1128,11 +1140,13 @@ class Run:
             d = G["d"]; sx, sy, sxy, sz = self.R["s"]; S = self.solids
             m, r = (sx + sy) / 2, sqrt(((sx - sy) / 2) ** 2 + sxy ** 2 + 1e-300)
             vm = sqrt(0.5 * ((sx - sy) ** 2 + (sy - sz) ** 2 + (sz - sx) ** 2) + 3 * sxy ** 2 + 1e-300)
+            if self.metal: top = self.own.MaterialCF({d: q for d, q in self.metal.caps.items()}, default=1e30); vm = IfPos(vm - top, top, vm)      # no metal carries more than it has hardened to
             F.update(svm=(vm, S), s1=(m + r, S), s3=(m - r, S), sxx=(sx, S), syy=(sy, S), sxy=(sxy, S), szz=(sz, S),
                      ux=(d[0], S), uy=(d[1], S), umag=(sqrt(d[0] ** 2 + d[1] ** 2 + 1e-300), S))
+            if self.metal: e = self.R["ep"]; F["ep"] = (IfPos(e, e, 0), self.metal.ids)
             Y = [i for i in S if self.dom[i]["mat"].get("yield")]
             with self.apart():
-                if Y: F["sf"] = (self.prop("yield", None, 0) / (vm + 1.0), Y)
+                if Y: F["sf"] = (self.prop("yield", self.G["T"] if "T" in self.G else CF(20.0 if self.still is None else float(self.still)), 0) / (vm + 1.0), Y)
         if self.mag and self.mag.ac: F.update(self.mag.views(self.R["B"]))
         elif self.mag:      # None: everywhere, the air around the part included
             m = self.mag; bx, by = self.R["B"][0]; F.update(B=(sqrt(bx * bx + by * by + 1e-24), None), Bx=(bx, None), By=(by, None), H=(Norm(m.H), None), flux=(m.flux, None))
@@ -1151,7 +1165,7 @@ class Run:
             lat = [(1, 0), (0, 1), (0, 0), (.5, .5), (0, .5), (.5, 0)]; ir = IntegrationRule(points=lat, weights=[1 / 6] * 6); self.mp = (mesh, mesh.ne, mesh.MapToAllElements(ir, VOL)); self.npts = 6
             self.P = CF((x, y))(self.mp[2]).reshape(-1, 2) / MM; num = {**{d: i for i, d in enumerate(ids)}, "~air": -1, "~far": -2}; self.elreg = np.array([num[e.mat] for e in mesh.Elements(VOL)], dtype=np.int32)
         self.F = self.fields(); self.lasting = {k: np.repeat(np.isin(self.elreg, [ids.index(r) if r != "~air" else -1 for r in regs]) if regs is not None else self.elreg > -2, 6) for k, (_, regs) in self.F.items()}
-        far = {k for k in self.F if self._own and k in ("svm", "s1", "s3", "sxx", "syy", "sxy", "szz", "sf", "ux", "uy", "umag")}; self.every = [(q, m, CF(tuple(self.F[k][0] for k in q)).Compile()) for q, m in (([k for k in self.F if k not in far], self.mp[2]), ([k for k in self.F if k in far], self._own and self._own.MapToAllElements(IntegrationRule(points=[(1, 0), (0, 1), (0, 0), (.5, .5), (0, .5), (.5, 0)], weights=[1 / 6] * 6), VOL))) if q]      # together, so what they share is worked out once
+        far = {k for k in self.F if self._own and k in ("svm", "s1", "s3", "sxx", "syy", "sxy", "szz", "sf", "ux", "uy", "umag", "ep")}; self.every = [(q, m, CF(tuple(self.F[k][0] for k in q)).Compile()) for q, m in (([k for k in self.F if k not in far], self.mp[2]), ([k for k in self.F if k in far], self._own and self._own.MapToAllElements(IntegrationRule(points=[(1, 0), (0, 1), (0, 0), (.5, .5), (0, .5), (.5, 0)], weights=[1 / 6] * 6), VOL))) if q]      # together, so what they share is worked out once
         self.there = far; self.resample()
 
     def resample(self):
@@ -1298,6 +1312,12 @@ class Run:
         if q == "weight" and not self.beam and self.on["structure"]:
             if any(self.dom[d]["mat"].get("rho") in (None, "") for d in self.solids): raise EngineError("probe", "A material has no density, so its weight isn't known.")
             return float(Integrate((self.P2.mass if self.plate else self.prop("rho", self.G.get("T")) * self.w) * dx(definedon=self.mats(self.solids)), self.mesh))
+        if q in ("soaked", "first", "gives"):      # of metal that yields
+            if not self.metal: raise EngineError("probe", "Nothing here can yield.")
+            if q == "soaked": return self.metal.energy()
+            v = (self.meta.get("path") or {}).get("reach" if q == "first" else "gives")
+            if v is None: raise EngineError("probe", "It carries the whole load without giving way." if q == "gives" and "path" in self.meta else "This can't be read here.")
+            return float(v)
         v = {"area": s.get("area"), "I1": s.get("I1"), "I2": s.get("I2"), "Jt": s.get("J"), "weight": s.get("mass") and s["mass"] * m["length"] * MM}.get(q)
         if v is None: raise EngineError("probe", "This belongs to a beam's section.")
         return float(v)
@@ -1384,12 +1404,12 @@ class Run:
         return out
 
     # CalculiX ------------------------------------------------------------
-    def ccx_deck(self):
+    def ccx_deck(self, back=None):
         """Same mesh, same loads as a CalculiX input file (structure only)."""
         if not self.on["structure"] or self.beam: return None
         if self.plate: return self.P2.deck()
-        with self.apart(): return self.deck()
-    def deck(self):
+        with self.apart(): return self.deck(back)
+    def deck(self, back=None):      # back: what still holds the part once the load comes off again, (free movements, held points)
         if self.job["physics"].get("largeDeflection"): nl = ", NLGEOM"
         else: nl = ""
         typ = {"stress": "CPS6", "strain": "CPE6", "axi": "CAX6"}[self.job["mode"]]; mesh = self.mesh; nv = mesh.nv; h1 = H1(mesh, order=2, definedon=self.mats(self.solids))      # numbers its unknowns as one direction of the movement does
@@ -1403,7 +1423,7 @@ class Run:
             L = P[nr * 6:nr * 6 + 6]
             for d, q in zip(c, (L[0], L[1], L[2], L[3], L[4], L[5])): co[d] = q
             els.append((nr + 1, c, e.mat, L))
-        used = sorted(co); num = {d: i + 1 for i, d in enumerate(used)}; o = ["*HEADING", "Exported from Multiplane. Units: mm, N, MPa, deg C", "*NODE, NSET=NALL"]
+        used = sorted(co); num = {d: i + 1 for i, d in enumerate(used)}; o = ["*HEADING", "Exported from Multiplane. Units: mm, N, MPa, deg C"] + (["** CalculiX gives thin-plate elements their real thickness. Where a part is about as thick as it is wide, it comes out a few percent stiffer than a true thin plate."] if self.job["mode"] == "stress" else []) + (["** With small movements, CalculiX lets a long section that yields move a few percent too far. With *STEP, NLGEOM the two agree."] if self.metal and self.job["mode"] == "strain" and not self.job["physics"].get("largeDeflection") else []) + ["*NODE, NSET=NALL"]
         o += [f"{num[d]}, {co[d][0]:.9g}, {co[d][1]:.9g}, 0" for d in used]
         for i, r in enumerate(self.solids, 1):
             o.append(f"*ELEMENT, TYPE={typ}, ELSET=R{i}")
@@ -1416,7 +1436,7 @@ class Run:
         for i, r in enumerate(self.solids, 1):
             m = self.dom[r]["mat"]; val = lambda k, T, d=0.0: float(CF(ev(m.get(k) if m.get(k) is not None else d, {"T": T, "x": 0, "y": 0, "r": 0, "z": 0, "pi": math.pi}))(mesh(*self._mid()))) 
             Ts = [Tref] if not any(uses(m.get(k), "T") for k in ("E", "nu", "alpha")) else list(np.linspace(np.nanmin(self.arr["T"]), np.nanmax(self.arr["T"]), 12))
-            o += [f"*MATERIAL, NAME=M{i}", "*ELASTIC"] + [f"{val('E',t)/1e6:.9g}, {val('nu',t):.9g}, {t:.6g}" for t in Ts] + [f"*EXPANSION, ZERO={Tref:.6g}"] + [f"{val('alpha',t):.9g}, {t:.6g}" for t in Ts] + [f"*SOLID SECTION, ELSET=R{i}, MATERIAL=M{i}", f"{self.job['thickness']:.9g}" if typ != "CAX6" else ""]
+            o += [f"*MATERIAL, NAME=M{i}", "*ELASTIC"] + [f"{val('E',t)/1e6:.9g}, {val('nu',t):.9g}, {t:.6g}" for t in Ts] + [f"*EXPANSION, ZERO={Tref:.6g}"] + [f"{val('alpha',t):.9g}, {t:.6g}" for t in Ts] + (self.metal.deck(r, val, Tref) if self.metal and r in self.metal.ids else []) + [f"*SOLID SECTION, ELSET=R{i}, MATERIAL=M{i}", f"{self.job['thickness']:.9g}" if typ != "CAX6" else ""]
         o = [l for l in o if l]; h = self.V.ndof // 2; vec = self.G["d"].vec.FV().NumPy()
         # P2 hierarchical dofs -> nodal values: mid-edge value = mean of ends + bubble at the midpoint
         o.append("*BOUNDARY")
@@ -1434,7 +1454,8 @@ class Run:
         if self.on["heat"]:
             o += [f"*INITIAL CONDITIONS, TYPE=TEMPERATURE", f"NALL, {Tref:.9g}"]
         if self.contact: o += self.contact.deck({nr: [num[d] for d in c] for nr, c, _, _ in els})
-        o += [f"*STEP{nl}", "*STATIC" + ("" if not self.contact else "\n.05, 1, 1e-6, .05" if self.contact.rubs else "\n.25, 1")]      # rubbing depends on the path, and CalculiX counts what slides before touching as rubbing: small steps
+        if self.metal: nl += ", INC=2000"
+        o += [f"*STEP{nl}", "*STATIC" + ("" if not self.contact and not self.metal else "\n.02, 1, 1e-6, .025" if self.metal else "\n.05, 1, 1e-6, .05" if self.contact.rubs else "\n.25, 1")]      # rubbing depends on the path, and CalculiX counts what slides before touching as rubbing: small steps
         if self.on["heat"]:
             o.append("*TEMPERATURE"); TT = self.arr["T"].reshape(-1, 6); seen = set()
             for nr, c, m, L in els:
@@ -1452,7 +1473,12 @@ class Run:
                 q = fL[:, d] / s_mid[d]; F[:, d] += q; a, b = ends[d]; F[:, a] -= 0.5 * q; F[:, b] -= 0.5 * q
         nz = [(d, k) for d in used for k in (0, 1) if abs(F[k, d]) > 1e-12 * max(np.abs(F).max(), 1e-300)]
         if nz: o.append("*CLOAD"); o += [f"{num[d]}, {k+1}, {F[k, d]:.9g}" for d, k in nz]
-        o += ["*NODE PRINT, NSET=NALL", "U", "*NODE FILE, OUTPUT=2D", "U", "*EL FILE, OUTPUT=2D", "S", "*END STEP", ""]
+        o += ["*NODE PRINT, NSET=NALL", "U", "*NODE FILE, OUTPUT=2D", "U", "*EL FILE, OUTPUT=2D", "S" + (", PEEQ" if self.metal else ""), "*END STEP", ""]
+        if back:      # and the load comes off again
+            out = o[o.index("*NODE PRINT, NSET=NALL"):]; o += [f"*STEP{nl}", "*STATIC", ".05, 1, 1e-6, .1", "*BOUNDARY, OP=NEW"] + [f"{num[d]}, {k+1}, {k+1}, 0" for d in used for k in (0, 1) if not back[0][k * h + d]]
+            for _, p, k, _, _, K_, _ in back[1]:
+                if K_: o.append(f"{num[min(used, key=lambda q: (co[q][0] - p[0]) ** 2 + (co[q][1] - p[1]) ** 2)]}, {k+1}, {k+1}, 0")
+            o += (["*TEMPERATURE", f"NALL, {Tref:.9g}"] if self.on["heat"] else []) + (["*CLOAD, OP=NEW", f"{num[nz[0][0]]}, {nz[0][1]+1}, 0"] if nz else []) + out
         return "\n".join(o)
 
     def _mid(self): p = self.mesh.vertices[0].point; return p[0], p[1]
@@ -1471,6 +1497,7 @@ def solve(job, log=lambda *a: None):
         import march; most = max(24, int(4e7 / (64 * (r.mesh.nv + r.mesh.nedge)))) if cap else 1e9      # a phone keeps at most about 40 MB of moments
         if job["time"].get("frames", 60) > most: job = r.job = {**job, "time": {**job["time"], "frames": most}}; r.meta["thinned"] = most
         return march.story(r)
+    import yielding; path = job.get("path") if yielding.wanted(r) else None
     touch = int(job["mesh"].get("touch", 0)) if job.get("contacts") else 0      # more rounds just where parts touch along a stretch too short for the mesh
     for k in range(max(passes, touch) + 1):
         r.G = {}; r.__dict__.pop("_vr", None); log("solving coupled fields" if any(r.on[a] for a in ("electric", "heat", "flow", "axial")) else "solving")
@@ -1487,8 +1514,15 @@ def solve(job, log=lambda *a: None):
         if r.mag: log("solving the magnetic field") if not r.mag.ac else None; r.mag.solve()
         if r.est: log("solving the electric field"); r.est.solve()
         want = r.on["structure"] and (job.get("modes") or {}); want = want if want and (want.get("freq") or want.get("buckling")) else None
+        if path:
+            r.hist = hist
+            if k >= passes:      # the load goes on a little at a time
+                import march; size_ = lambda: sum(r.meta.get(q, 0) for q in ("dofs", "dofsS", "dofsM", "dofsE")); r.judge = k < touch and (lambda: size_() * 1.2 < min(cap or 1e99, job["mesh"].get("maxdofs", 60000)))
+                try: return march.story(r)
+                except yielding.Rough as e: r.clock = None; r.finer(e.mark); continue      # metal that flows makes parts touch along more than was known before
+            r.calm = True      # where to refine is judged as if nothing yielded
         if r.on["structure"]:
-            log("solving structure"); r.solve_structure()
+            log("solving structure"); r.solve_structure(); r.calm = False
             if r.beam and not want: r.modal = dict(section=r.B.info, length=job["thickness"], ends=r.B.ends)
         t = time.time(); r.recover(); r.tick("recover", t); dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0) + r.meta.get("dofsM", 0) + r.meta.get("dofsE", 0); hist.append({"dofs": dofs, "err": dict(r.err)})
         if k == max(passes, touch) or dofs > job["mesh"].get("maxdofs", 60000): break
@@ -1497,9 +1531,8 @@ def solve(job, log=lambda *a: None):
         if r.contact: mark |= r.contact.rough(len(mark))
         if not mark.any(): break
         if cap and dofs * (1.6 if k < passes else 1.2) > cap: r.meta["held"] = True; break
-        log(f"refining {int(mark.sum())} of {len(mark)} triangles")
-        for e, m in zip(r.mesh.Elements(VOL), mark): r.mesh.SetRefinementFlag(ElementId(e), bool(m))
-        r.mesh.Refine(); r.mesh.Curve(2)
+        r.finer(mark)
+    if path: import march; return march.story(r)
     shapes = {}
     if want:
         import modes; log("finding shapes"); r.modal = {}

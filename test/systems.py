@@ -35,6 +35,8 @@ KNOWN = {   # name -> [(label, value, reference, tolerance)]
     "sleeve pressed on a tube": lambda v: [("pressure, MPa (Lame)", v["p"] / 1e6, FIT / 1e6, .003), ("all of it, kN", v["all"] / 1e3, FIT * 2 * math.pi * .02 * .01 / 1e3, .002)],
     "block held by friction alone": lambda v: [("passed on", v["net"], math.hypot(150, 1000), 1e-6), ("pressed together", v["press"], 1000, 1e-6)],
     "warm bars that close a gap": lambda v: [("push (bar theory)", v["push"], 200e9 * (.24 - .05) / 200 * 2e-4, 1e-3), ("pressure over the warm, wider end, MPa", v["p"] / 1e6, 200e3 * (.24 - .05) / 200 / (1 + 12e-6 * 100), 1e-4)],
+    "tie of two metals, pulled and let go": lambda v: [("squeeze left in the weak one, MPa", v["sa"] / 1e6, -50, 2e-3), ("pull left in the strong one, MPa", v["sb"] / 1e6, 50, 2e-3), ("stretched for good", v["ep"], 5e-4, 2e-3)],
+    "tie of two metals, pulled until it gives way": lambda v: [("gives way at, times the load", v["gives"], 40 / 30, 5e-3), ("starts to yield at", v["first"], 100 / 150, .3)],
     "cold bars that stay apart": lambda v: [("gap left, mm", v["gap"], .05 - 200 * 12e-6 * 10, 1e-3), ("no push", 1 + v["push"], 1, 1e-9)],
     "two separate bodies": lambda v: [("heat A", v["qa"], 2, 1e-5), ("heat B", v["qb"], 8, 1e-5), ("twice the pull, twice the stretch", v["ub"] / v["ua"], 2, 1e-5)],
 }
@@ -43,8 +45,8 @@ def gaps(b, axi=False):
     if b.get("heat"):
         h = b["heat"]; into = list(h["into"].values()); out.append(("heat balance", abs(h["generated"] + sum(into) - h.get("carriedOut", 0)) / max([abs(h["generated"])] + [abs(q) for q in into] + [1e-6]), .03))
     if b.get("force"):
-        f = b["force"]; f = {k: [0, v[1]] if axi else v for k, v in f.items() if k != "size"}      # in a round part, sideways forces cancel around the ring
-        s = max(math.hypot(*f["applied"]), math.hypot(*f["reaction"]), 1e-9); g = math.hypot(f["applied"][0] + f["reaction"][0], f["applied"][1] + f["reaction"][1]); out.append(("force balance", g / s if s > 1e-6 else 0, 1e-3))
+        f = b["force"]; all_ = f.get("size", 0); f = {k: [0, v[1]] if axi else v for k, v in f.items() if k != "size"}      # in a round part, sideways forces cancel around the ring
+        s = max(math.hypot(*f["applied"]), math.hypot(*f["reaction"]), 1e-9); g = math.hypot(f["applied"][0] + f["reaction"][0], f["applied"][1] + f["reaction"][1]); out.append(("force balance", g / s if s > max(1e-6, 1e-6 * all_) else 0, 1e-3))
     return out
 def one(a):
     n, q = a

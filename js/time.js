@@ -1,6 +1,6 @@
 // Change over time: how a load varies, the instants the solver has to hit, and what a measurement says about a whole run.
-import { bind, value, ExprError } from './expr.js';
-export const UNITS = { µs: [1e-6, 'microseconds'], ms: [1e-3, 'milliseconds'], s: [1, 'seconds'], min: [60, 'minutes'], h: [3600, 'hours'] };
+import { bind, value, names, ExprError } from './expr.js';
+export const UNITS = { µs: [1e-6, 'microseconds'], ms: [1e-3, 'milliseconds'], s: [1, 'seconds'], min: [60, 'minutes'], h: [3600, 'hours'], '%': [.01, 'percent of the load'] };      // the last one is for steady loads that go on a little at a time
 // How a load can vary. Fields are [key, label, unit, default, optional]; "time" stands for the unit the project counts in.
 export const SIGNALS = {
   steady: ['Stays the same', []],
@@ -34,6 +34,13 @@ export function signal(sig, env, unit, end) {
   if (sig.kind === 'table') { const R = (sig.rows || []).map(([t, p]) => [value(t, env) * unit, value(p, env) / 100]); if (R.length < 2) throw new ExprError('The table needs at least two rows.'); for (let i = 1; i < R.length; i++) { if (R[i][0] < R[i - 1][0]) throw new ExprError('The times in the table must go up.'); if (R[i][0] === R[i - 1][0]) { o.jumps.push(R[i][0]); R[i][0] += 1e-9 * end; } } o.f = ['table', T, R]; if (R.length <= MANY) o.stops = R.map(r => r[0]); }
   o.stops = inside(o.stops); o.jumps = inside(o.jumps); return o;
 }
+// Where a formula of t that somebody typed bends or leaps: every place where one of its functions switches over
+const SIDE = { min: (a, b) => a < b, max: (a, b) => a < b, abs: a => a < 0, step: a => a > 0, if: c => c > 0, mod: (a, b) => Math.floor(a / b) }, LEAPS = ['step', 'if', 'mod'];
+export function turns(f, end, o = { stops: [], jumps: [] }) {
+  if (!Array.isArray(f)) return o; for (const q of f.slice(1)) turns(q, end, o); const side = f[0] === 'call' && SIDE[f[1]]; if (!side) return o; const A = f.slice(2, side.length + 2), n = names(['', ...A]); if (!n.has('t') || n.size > 1) return o;
+  const at = t => side(...A.map(q => bind(q, { t }))), N = 4000; let last = at(0), found = []; for (let i = 1; i <= N; i++) { let hi = end * i / N, lo = end * (i - 1) / N; const now = at(hi); if (now === last) continue; for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; if (at(m) === last) lo = m; else hi = m; } found.push(+hi.toPrecision(12)); last = now; }
+  found = found.filter(t => t > 1e-9 * end && t < end * (1 - 1e-9)); if (found.length <= MANY) { o.stops.push(...found); if (LEAPS.includes(f[1])) o.jumps.push(...found); } return o;
+}
 export const at = (f, t) => typeof f === 'number' ? f : bind(f, { t });
 export function sample(f, end, n = 240) { const o = []; for (let i = 0; i <= n; i++) o.push(at(f, Math.min(end, (i + 1e-6) / n * end))); return o; }
 // how fast a varying value changes, as an angular frequency: its steepest slope against its largest value
@@ -42,6 +49,10 @@ export const top = (f, end) => typeof f === 'number' ? Math.abs(f) : Math.max(..
 
 // ---- reading a run
 export const WHEN = { end: 'At the end', max: 'Highest over time', min: 'Lowest over time', avg: 'Average over time', sum: 'Added up over time', reach: 'Time to reach a value' };
+// the same for steady loads that go on step by step, by where the story ends: with all of the load on, with it off again, or when the metal gives way
+const WAY = { max: 'Highest on the way', min: 'Lowest on the way', reach: 'Load at which it reaches a value' }; export const LOADED = { up: { end: 'With all of the load on', ...WAY }, off: { end: 'With the load off again', full: 'With all of the load on', ...WAY }, limit: { end: 'Just before it gives way', full: 'With 100% of the load on', ...WAY } };
+// which of these a measurement asks for. load: the story of the load, if there is one
+export const whenOf = (p, load) => { const w = p.when && p.when !== 'once' ? p.when : 'end'; return load ? w in LOADED[load.go] ? w : 'end' : w === 'full' ? 'end' : w; };
 const SUM = { W: 'J', A: 'A·s', N: 'N·s', 'cm³/s': 'cm³', 'L/min': '' };
 export const unitOf = (u, when, tu) => when === 'reach' ? tu : when === 'sum' ? SUM[u] || (u ? u + '·s' : 's') : u;
 // One number out of a whole run: { v, i: the moment it belongs to, t }. `v` may hold gaps (null).
@@ -53,12 +64,13 @@ export function reduce(when, t, v, { since = 0, level, stops = [], unit = 1 } = 
     if (a !== undefined && b !== undefined && !stops.some(q => Math.abs(q - t[k]) < 1e-9 * (Math.abs(q) + 1))) { const p = t[a] - t[k], q = t[b] - t[k], e = v[a] - v[k], f = v[b] - v[k], A = (e / p - f / q) / (p - q), B = e / p - A * p, d = -B / (2 * A), r = q / -p; if (s * A < 0 && r > .4 && r < 2.5 && d > p && d < q) { const w = v[k] + B * d / 2; if (Math.abs(w - v[k]) <= Math.max(Math.abs(e), Math.abs(f)) * .5) { o.v = w; o.t = t[k] + d; } } } return o;
   }
   if (when === 'avg' || when === 'sum') { let s = 0; for (let j = 1; j < I.length; j++) s += (v[I[j]] + v[I[j - 1]]) / 2 * (t[I[j]] - t[I[j - 1]]); const d = t[last] - t[I[0]]; return { v: when === 'sum' ? s : d > 0 ? s / d : v[last], i: last, t: t[last] }; }
+  if (when === 'full') { const b = I.find(i => t[i] >= 1 - 1e-9); if (b === undefined) return null; const a = I[I.indexOf(b) - 1], f = a === undefined ? 1 : (1 - t[a]) / (t[b] - t[a]); return { v: a === undefined ? v[b] : v[a] + (v[b] - v[a]) * f, i: b, t: 1 }; }      // where the whole load is on for the first time
   if (when === 'reach') { const s = Math.sign(level - v[I[0]]); if (!s) return { v: (t[I[0]] - since) / unit, i: I[0], t: t[I[0]] }; for (let j = 1; j < I.length; j++) { const [a, b] = [I[j - 1], I[j]]; if (s * (level - v[b]) <= 0) { const q = t[a] + (t[b] - t[a]) * (level - v[a]) / (v[b] - v[a]); return { v: (q - since) / unit, i: b, t: q }; } } return { v: Infinity, i: last, t: t[last] }; }
   return { v: v[last], i: last, t: t[last] };
 }
 export const nearest = (times, t) => { let a = 0, b = times.length - 1; while (b - a > 1) { const c = (a + b) >> 1; times[c] <= t ? a = c : b = c; } return t - times[a] < times[b] - t ? a : b; };
 // a time in the project's unit, with as many digits as its length asks for
-export const clockText = (t, end, unit) => { const u = UNITS[unit][0], d = Math.max(0, 2 - Math.floor(Math.log10(end / u) + 1e-9)); return (t / u).toFixed(Math.min(6, d)); };
+export const clockText = (t, end, unit) => { if (unit === '%') return String(+(100 * t).toFixed(1)); const u = UNITS[unit][0], d = Math.max(0, 2 - Math.floor(Math.log10(end / u) + 1e-9)); return (t / u).toFixed(Math.min(6, d)); };
 // The fields of a run at one moment, unpacked from the kept values when they are asked for
 export class Moments {
   constructor(arrays, clock) { this.A = arrays; this.n = clock.times.length; this.map = arrays['~map']; this.of = {}; for (const k in arrays) if (k[0] === '~' && k !== '~map') this.of[k.slice(1)] = arrays[k]; }
