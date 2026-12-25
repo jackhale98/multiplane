@@ -76,6 +76,21 @@ def shrunk():
 def refined():
     j = fit(mu=.2); j["mesh"]["adapt"] = 2; o = solve(j); show("press fit on a mesh that refines itself", [("pressure, MPa", o["c"][0]["pmax"] / 1e6, bylame(.02) / 1e6, .006)]); holds("the mesh was refined", len(o["meta"]["adapt"]) == 3)
 @test
+def pulled():
+    """What a magnet or a voltage pulls with arrives at the place where the parts then touch, across a gap that closes."""
+    import magnets as g
+    for what in ("magnetic", "static"):
+        G = [("r1", g.STEEL), ("r2", g.STEEL)] if what == "static" else [("r1", dict(g.STEEL)), ("r2", dict(g.STEEL)), ("r3", g.COPPER), ("r4", g.COPPER)]
+        s = g.box("k", -20, -10, 20, 0) + g.box("p", -19, .3, 21, 8, 2) if what == "static" else cases.poly([[-20, -30], [20, -30], [20, 0], [10, 0], [10, -20], [-10, -20], [-10, 0], [-20, 0]], ["k0", "k1", "k2", "k3", "k4", "k5", "k2", "k7"]) + g.box("p", -20, .3, 20, 10, 2) + g.box("c", -30, -15, -22, -8, 3) + g.box("d", 22, -15, 30, -8, 4)
+        j = cases.job(s, G, [dict(kind="fixed", edges=["k0"] + (["c0", "d0"] if what == "magnetic" else [])), dict(kind="roller", edges=["p1"])], [], "strain", 10.0, 3, {what: True, "structure": True}, contacts=[touch(["k2", "p0"], 0)], **(dict(magnetics=dict(coils=[g.coil(3000, ("r3", 1), ("r4", -1))], magnets={}, outside=[0, 0])) if what == "magnetic" else dict(electrostatics=dict(electrodes=[dict(id="a", regions=["r1"], edges=[], U=0), dict(id="b", regions=["r2"], edges=[], U=2000)], charges=[], films=[], outside=[0, 0]))))
+        o = solve(j); c = o["c"][0]; b = o["meta"]["balance"]["force"]; F = sum(q["Fy"] for q in o["meta"][what]["bodies"] if q["regions"] == ["r2"]); show(f"{what} pull closes a gap", [("force where they touch, N", c["F"][1], F, .02), ("what the support holds, N", b["reaction"][1], -b["applied"][1], 1e-4)])
+@test
+def sharpens():
+    """A mesh with a single element where the parts touch gets finer there, and only there, until the pressure can be trusted."""
+    a, p0 = byhertz(2e5)
+    for fine in (.25, .8):
+        j = hertz(fine=fine); j["mesh"]["touch"] = 3 if fine < .5 else 5; o = solve(j); n = [q["dofs"] for q in o["meta"]["adapt"]]; show(f"cylinder on a block, elements of {fine} mm where they touch {2 * a:.2f} mm wide", [("highest pressure, MPa", o["c"][0]["pmax"] / 1e6, p0 / 1e6, .015)]); holds("only the touching part got finer", n[-1] < 1.6 * n[0], f"{n[0]} to {n[-1]} unknowns")
+@test
 def partly():
     """Pressed, then pushed sideways: a rim slips around a middle that sticks. Cattaneo 1938, for two parts of the same material."""
     mu = .3; j = hertz(fine=.02, half=False, mu=mu); j["bcs"] = [dict(kind="fixed", edges=["pb"]), dict(kind="displacement", edges=["top"], ux=["*", .0015, ["call", "max", 0, ["-", T, 1]]], uy=["*", -.006, ["call", "min", 1, T]])]; j["time"] = dict(end=2.0, frames=10, stops=[1.0])

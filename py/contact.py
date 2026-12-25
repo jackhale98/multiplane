@@ -201,7 +201,8 @@ class Contact:
         self.lam = np.zeros((self.n, 2)); self.state = np.zeros(self.n, int); self.slid = np.zeros(self.n); self.old = np.zeros(V.ndof); self.was = np.zeros(self.n); self.rest = np.zeros(self.n); self.sum = Sum(V.ndof)
         self.idx = np.r_[S.idx, V.ndof + np.arange(2 * self.n if self.rubs else self.n)]; self.K = engine.DirectSolver(self.idx, np.vstack([S.xy, self.xl, self.xl])); self.K.last_ones = np.arange(len(self.idx)) >= len(S.idx); self.size = float(np.ptp(F.X[:, :2].reshape(-1, 2), axis=0).max()) if F.n else 1.0
         self.pin = np.zeros(V.ndof)
-        self.stiff = min(E.values()) * (r.job["thickness"] * MM if not r.axi else self.size); self.gone = False; self.away = self.stay = None; self.land = np.full(self.n, np.nan); self.trend = None
+        deep = r.job["thickness"] * MM if not r.axi else self.size; self.stiff = min(E.values()) * deep; self.grain = 1e-14 * max(E.values()) * deep;      # grain: rounding in the forces for every metre that something moves
+        self.gone = False; self.away = self.stay = None; self.land = np.full(self.n, np.nan); self.trend = None
         if loose:      # parts that only the contact holds: every corner of their triangles with its share of the area
             T_ = np.array([[v.nr for v in el.vertices] for el in r.own.Elements(VOL)]); X_ = np.array([p.point for p in r.own.vertices])[T_]; D_ = X_[:, 1:] - X_[:, :1]; w_ = np.zeros(r.own.nv); np.add.at(w_, T_, np.abs(D_[:, 0, 0] * D_[:, 1, 1] - D_[:, 0, 1] * D_[:, 1, 0])[:, None])
             for I in loose: self.pin[I] = self.pin[I + self.h] = w_[I] / w_[I].sum()
@@ -302,7 +303,7 @@ class Contact:
         A part that only the contact holds goes to its place in steps, each held back by a spring to where the last one ended. The springs get softer and end without any force."""
         vec, a, r = self.vec, self.a, self.r; nd = self.ndof; k = len(self.S.idx); fixed = ~self.free; goal = np.zeros(nd); goal[fixed] = bcv[fixed] * load - vec[fixed]; shove = bool(np.abs(goal).max(initial=0) > 1e-15)
         was = None; e = np.inf; aim = False; next_ = None; seen = set(); single = False; n = 0
-        pinned = np.flatnonzero(self.pin); lone = bool(len(pinned)); pull = float(np.abs(fv * load).sum()); hold = max(4 * pull / self.safe, 1e-4 * self.stiff); low = 1e-7 * self.stiff; base = vec.copy(), self.lam.copy(), self.state.copy(); turns = tries = 0; path = 0.0; before = left_ = 0.0; over = 0; way = None; led = False; self.idle = 0.0; most = 30 if guess is None else 12
+        pinned = np.flatnonzero(self.pin); lone = bool(len(pinned)); pull = float(np.abs(fv * load).sum()); hold = max(4 * pull / self.safe, 1e-4 * self.stiff); low = min(1e-7 * self.stiff, max(pull / (4 * self.safe), 1e-11 * self.stiff)); base = vec.copy(), self.lam.copy(), self.state.copy(); turns = tries = 0; path = 0.0; before = left_ = 0.0; over = 0; way = None; led = False; self.idle = 0.0; most = 30 if guess is None else 12
         for it in range(600 if lone else 100):
             t = time.time(); self.stay = np.where(self.near["on"], self.near["m"], -1) if n > 7 and self.near is not None else None; q = self.look(vec, room); self.stay = None; st = self.states(q, None if was is None else (was, rest))
             if it == 0 and not self.lam.any(): st = self.first(q)
@@ -331,14 +332,14 @@ class Contact:
             if late and not lone: return False
             st_ = st; was_ = st if was is not None and (st == was).all() and (self.rest == rest).all() else None; was = st; rest = self.rest; a.Apply(self.gf.vec, self.res)
             if self.fixed is None or (self.bulk or self.warm) and np.abs(vec - self.fixed).max() > (1e-9 if lone else 1e-3) * self.size: a.AssembleLinearization(self.gf.vec); self.grips(a.mat, np.zeros(nd)); self.fixed = vec.copy()      # a little further on, the stiffness is still good enough
-            res = self.res.FV().NumPy() - fv * load; self.grips(None, res, load); res -= self.push(q); i, j, v, left = self.rows(q, st)
-            if lone and was_ is st_ and left_ <= 1e-9 * (scale := max(pull, float(np.abs(self.push(q)).sum()))) and np.abs(res[self.S.idx]).max() <= 1e-9 * scale and (np.abs(left[:self.n]) <= 1e-7 * self.M * self.give * max(self.lam[:, 0].max(), 0)).all(): self.state = st; self.rounds += it; return True      # in balance: what is left is rounding
+            noise = self.grain * float(np.abs(vec).max()); res = self.res.FV().NumPy() - fv * load; self.grips(None, res, load); res -= self.push(q); i, j, v, left = self.rows(q, st)
+            if lone and was_ is st_ and left_ <= 1e-9 * (scale := max(pull, float(np.abs(self.push(q)).sum()))) and np.abs(res[self.S.idx]).max() <= max(1e-9 * scale, noise) and (np.abs(left[:self.n]) <= 1e-7 * self.M * self.give * max(self.lam[:, 0].max(), 0)).all(): self.state = st; self.rounds += it; return True      # in balance: what is left is rounding
             if lone: i, j, v = np.r_[i, pinned], np.r_[j, pinned], np.r_[v, hold * self.pin[pinned]]; res[pinned] += hold * self.pin[pinned] * (vec - base[0])[pinned]
             A = self.sum.add(a.mat, 2 * self.n if self.rubs else self.n, i, j, v)
             if A.changed: self.K.pos = self.K.used = None; self.K.perm = None; A.changed = False
             rhs = np.r_[res, left]
             if shove: rhs += A.times(np.r_[goal, np.zeros(len(left))])      # what is pushed along by hand takes the rest with it
-            self.K.still = np.r_[np.full(k, 1e-10 * max(pull, float(np.abs(self.push(q)).sum()))), np.tile(1e-12 * self.size * self.M, 2 if self.rubs else 1)]; r.tick("contact", t); t = time.time(); d = self.K.solve(A, rhs); r.tick("linear solve", t)
+            nil = max(1e-10 * max(pull, float(np.abs(self.push(q)).sum())), noise); self.K.still = lambda x: np.r_[np.full(k, nil + self.grain * float(np.abs(x[:k]).max())), np.tile(1e-12 * self.size * self.M, 2 if self.rubs else 1)]; r.tick("contact", t); t = time.time(); d = self.K.solve(A, rhs); r.tick("linear solve", t)
             step = goal.copy() if shove else np.zeros(nd); step[self.S.idx] -= d[:k]; dl = d[k:]
             if lone and (late or not np.isfinite(d).all() or np.abs(vec + step - base[0]).max(initial=0) > .25 * self.size or self.stride(q, vec + step - base[0]) > 1):      # too far in one go, or no rest: back to where it was, with stiffer springs
                 tries += 1
@@ -382,7 +383,7 @@ class Contact:
         if not start:
             vec[:] = 0; self.lam[:] = 0; self.state[:] = 0; self.old[:] = 0; self.slid[:] = 0; self.near = None; self.was = self.room(0.0); n = max(int(self.r.job.get("steps") or 0), 4 if self.rubs else 2 if self.bulk else 1); tight = self.rubs and any(o if not isinstance(o, list) else True for o in self.off)
             path = ([(0.0, (i + 1) / n) for i in range(n)] if tight else []) + [((i + 1) / n, 1.0 if tight else (i + 1) / n) for i in range(n)]; self.trend = None
-            if self.rubs and (self.was > 1e-6 * self.size).any(): path = [(path[0][0] * .08, path[0][1] * .08)] + path      # a short first step shows which way everything goes
+            if self.rubs and not self.pin.any() and (self.was > 1e-6 * self.size).any(): path = [(path[0][0] * .08, path[0][1] * .08)] + path      # a short first step shows which way everything goes
         at = (0.0, 0.0); todo = path[::-1]; cuts = 0
         if self.warm: self.fixed = None      # another temperature, another stiffness
         while todo:
@@ -437,6 +438,7 @@ class Contact:
         for k, c in enumerate(self.conds):
             i = np.flatnonzero(F.cond[self.s] == k); l = np.unique(la[i]); f = g[i].sum((0, 1)) if len(i) else np.zeros(2); o = dict(id=c["id"]); out.append(o)
             if not len(i): o["alone"] = True; continue
+            if self.idle > 1e-6: o["idle"] = self.idle      # what is left over because nothing stops a part from rolling or turning
             z = i[i < ne]; co = i[i >= ne]; ln = l[l < nl]; j = ln[int(p[ln].argmax())]; share = np.maximum(q["ln"][z], 0) > 0; st = self.state[ln]; C = g[co].sum(1); on = np.hypot(*C.T) > 1e-6 * max(np.hypot(*f), 1e-300) if len(co) else []
             o.update(F=[float(v) for v in f], force=float(np.hypot(*f)), squeeze=float((q["w"][i] * q["ln"][i]).sum()), rub=float((q["w"][i] * np.abs(q["lt"][i])).sum()), pmax=float(max(p[j], 0)), at=(self.xl[j] / MM).tolist(), length=float((tight[z] * share).sum() / MM), full=float(tight[z].sum() / MM), stick=int(((st == STICK) | (st == SMOOTH)).sum()), slide=int(((st == FORTH) | (st == BACK)).sum()), slip=float(self.slid[l].max()) / MM, gap=float(np.nanmax(gap[ln]) / MM) if np.isfinite(gap[ln]).any() else None, rubs=bool(self.mu[k] > 0),
                      corners=self.gather([((self.xl[la[y, 0]] / MM).tolist(), C[x]) for x, y in enumerate(co) if on[x]]))
@@ -454,9 +456,11 @@ class Contact:
         off = set(la[~on].reshape(-1).tolist()); w = (q["w"][:ne] * np.maximum(q["ln"][:ne], 0)).sum(1); return [(int(self.F.cond[self.s[j[0]]]), np.array(j), float(w[j].sum()), bool(off & set(la[j].reshape(-1).tolist()))) for j in at.values()]
     def rough(self, count):
         """Triangles to refine so that the pressure has a few elements to rise and fall in."""
-        mark = np.zeros(count, bool); P = [p for p in self.patches() if p[3] and len(p[1]) < 8]; mesh = self.r.own; F = self.F; L = {}
+        mark = np.zeros(count, bool); P = [p for p in self.patches() if p[3] and len(p[1]) < 8]; mesh = self.r.own; F = self.F; q = self.q; L = {}
         for _, j, f, _ in P:
             near = np.isin(self.la[:self.ne], self.la[j]).any(1); i = np.r_[self.s[:self.ne][near], self.q["by"][:self.ne][near].reshape(-1)]; L.update(dict.fromkeys(i.tolist()))
+        f = np.maximum((q["w"] * q["ln"]).sum(1), 0)
+        for j in np.flatnonzero(f[self.ne:] > .02 * f.sum()) + self.ne: L.update(dict.fromkeys(np.r_[self.s[j], np.flatnonzero(np.isin(F.dof[:, :2], F.dof[self.s[j], :2]).any(1)), q["by"][j].reshape(-1)].tolist()))      # a single point that carries it all: a rounded end whose elements are far too large, or a corner
         for i in L: mark[next(t.nr for t in mesh[mesh[ElementId(BND, F.nr[i])].edges[0]].elements if t.VB() == VOL and mesh[t].mat in self.r.solids)] = True
         return mark
     def gather(self, L):
@@ -481,6 +485,7 @@ class Contact:
     def measure(self, id, qty):
         o = next((q for q in self.report() if q["id"] == id), None)
         if not o or o.get("alone"): raise EngineError("probe", "Nothing lies opposite this contact.")
+        if o[qty] is None: raise EngineError("probe", "Nothing lies opposite this contact.")
         return {"value": o[qty], **({"at": o["at"]} if qty == "pmax" else {})}
 
 

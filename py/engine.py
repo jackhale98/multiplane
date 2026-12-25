@@ -101,7 +101,7 @@ class DirectSolver:
     NGSolve's own Cholesky silently returns wrong answers for nonsymmetric matrices, so
     no result leaves this class without its residual having been verified."""
     last = None      # whose equations the compiled solver holds now
-    still = None      # per equation, what is small enough to be nothing: near the end of a search only rounding is left of the right-hand side
+    still = None      # for a solution, what is small enough to be nothing in each equation: near the end of a search only rounding is left of the right-hand side
     last_ones = slice(0, 0)      # unknowns with next to nothing on the diagonal, better left for the end
     def __init__(self, idx, xy): self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.used, self.slow = idx, xy, None, 0.0, 0, None, None, None, FAST is None; self.missed = 3 * self.slow
 
@@ -129,7 +129,7 @@ class DirectSolver:
         if not 0 <= res < 1e-7:
             if self.still is None or not np.isfinite(x).all(): return None
             full = np.zeros(len(r) - 1); full[self.idx] = x; left = b - np.bincount(np.repeat(np.arange(len(r) - 1), np.diff(r)), v * full[c], len(r) - 1)[self.idx]
-            if not (np.abs(left) <= self.still).all(): return None
+            if not (np.abs(left) <= self.still(x)).all(): return None
             res = 0.0
         self.worst = max(self.worst, res); self.fill = int(FAST.fill()); return x
 
@@ -173,7 +173,7 @@ class DirectSolver:
                 if ne <= 1e-13 * np.linalg.norm(g) or not ne < 0.5 * last: break
                 y += lu.solve(e); last = ne
             res = np.linalg.norm(g - C @ y) / max(np.linalg.norm(g), 1e-300)
-            if np.isfinite(res) and (res < 1e-7 or self.still is not None and (np.abs((g - C @ y) / dr[q]) <= self.still[q]).all()):
+            if np.isfinite(res) and (res < 1e-7 or self.still is not None and (np.abs((g - C @ y) / dr[q]) <= self.still((dc * np.r_[y][np.argsort(q)]))[q]).all()):
                 self.worst = max(self.worst, res); self.fill = int(lu.nnz)
                 def redo(b):
                     g = (dr * b)[q]; y = lu.solve(g)
@@ -1456,7 +1456,8 @@ def solve(job, log=lambda *a: None):
         import march; most = max(24, int(4e7 / (64 * (r.mesh.nv + r.mesh.nedge)))) if cap else 1e9      # a phone keeps at most about 40 MB of moments
         if job["time"].get("frames", 60) > most: job = r.job = {**job, "time": {**job["time"], "frames": most}}; r.meta["thinned"] = most
         return march.story(r)
-    for k in range(passes + 1):
+    touch = int(job["mesh"].get("touch", 0)) if job.get("contacts") else 0      # more rounds just where parts touch along a stretch too short for the mesh
+    for k in range(max(passes, touch) + 1):
         r.G = {}; r.__dict__.pop("_vr", None); log("solving coupled fields" if any(r.on[a] for a in ("electric", "heat", "flow", "axial")) else "solving")
         r.mag = r.est = r.shape = r.pair = None; r.partners = []; more = []
         if r.on["magnetic"]:
@@ -1475,11 +1476,12 @@ def solve(job, log=lambda *a: None):
             log("solving structure"); r.solve_structure()
             if r.beam and not want: r.modal = dict(section=r.B.info, length=job["thickness"], ends=r.B.ends)
         t = time.time(); r.recover(); r.tick("recover", t); dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0) + r.meta.get("dofsM", 0) + r.meta.get("dofsE", 0); hist.append({"dofs": dofs, "err": dict(r.err)})
-        if k < passes and cap and dofs * 1.6 > cap: r.meta["held"] = True; break
-        if k == passes or dofs > job["mesh"].get("maxdofs", 60000): break
-        if not r.eta.sum() > 0: break
-        o = np.argsort(-r.eta); c = np.cumsum(r.eta[o]); mark = np.zeros(len(o), bool); mark[o[:max(1, int(np.searchsorted(c, 0.6 * c[-1])))]] = True
+        if k == max(passes, touch) or dofs > job["mesh"].get("maxdofs", 60000): break
+        mark = np.zeros(len(r.eta), bool)
+        if k < passes and r.eta.sum() > 0: o = np.argsort(-r.eta); c = np.cumsum(r.eta[o]); mark[o[:max(1, int(np.searchsorted(c, 0.6 * c[-1])))]] = True
         if r.contact: mark |= r.contact.rough(len(mark))
+        if not mark.any(): break
+        if cap and dofs * (1.6 if k < passes else 1.2) > cap: r.meta["held"] = True; break
         log(f"refining {int(mark.sum())} of {len(mark)} triangles")
         for e, m in zip(r.mesh.Elements(VOL), mark): r.mesh.SetRefinementFlag(ElementId(e), bool(m))
         r.mesh.Refine(); r.mesh.Curve(2)
