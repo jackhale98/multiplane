@@ -241,6 +241,7 @@ class Solid:
             if e < 1e-7: break
             last = e / prev if prev and not renew else None; prev = e
         else: self.h = None; raise FloatingPointError
+        if self.big and r.folds(): self.h = None; raise FloatingPointError
         return np.r_[vec, (vec - d0) / h]
     def judge(self, err, u):
         n = self.n; self.seen = max(self.seen, float(np.abs((u[:n] - self.start[:n])[self.at]).max())); d = self.S.again(self.mul(self.M.mat, err[:n]) * (1 / self.h ** 2 + self.al / self.h)); return float(np.abs(self.spread(d)[self.at]).max()) / max(self.seen, .2 * self.still, .2 * self.set_, 1e-14) / (.2 * self.r.clock.tol)
@@ -361,14 +362,16 @@ def story(r):
         if r.contact: touch[i] = r.contact.report()
         with r.bent(): pulls[i] = [[float(q) for q in mg.pull(g)] for g in free]; drags[i] = [[float(q) for q in es.pull(g)] for g in loose]; wired[i] = [[e.get("U"), e.get("Q")] for e in es.electrodes()[0]] if es else None; r.tick("measure", t)
     peak = int(np.nanargmax([np.nanmax(q) for q in kept["svm"]])) if "svm" in kept else last
+    err = dict(r.err)
     if n > 1: show(peak)
+    if n > 1 and peak != last and "structure" in err: own = r.smooth, r.R; r.recover(); err["structure"] = r.err["structure"]; r.smooth, r.R = own      # at the end there may be nothing left to judge the mesh by. What is drawn keeps reading its own smoothed values
     spots = r.hotspots(); show(last); t = time.time(); T = r.P.reshape(-1, 6, 2)[:, :3][r.elreg > -2]; e = np.linalg.norm(T - np.roll(T, 1, 1), axis=2); a = np.abs((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1]) - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1])) / 2; ql = 4 * math.sqrt(3) * a / (e ** 2).sum(1)
     with r.bent():
         if mg: r.meta["magnetic"] = mg.report() | {"pulls": pulls}
         if es: r.meta["static"] = es.report() | {"pulls": drags, "wired": wired}
     if r.contact: r.meta["contact"] = touch[last]; r.meta["contacts"] = touch
     dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0) + r.meta.get("dofsM", 0) + r.meta.get("dofsE", 0)
-    r.meta.update(probes=[{"id": k, **({"value": s["v"][last], "at": s["at"][last]} if s["v"][last] is not None else {"error": s.get("error", "This has no value here.")})} for k, s in series.items()], series=series, err=r.err, adapt=[{"dofs": dofs, "err": dict(r.err)}], elements=int((r.elreg > -2).sum()), quality={"min": float(ql.min()), "mean": float(ql.mean())}, hotspots=spots, balance=books[last], ranges=span, warn=r.warn)
+    r.meta.update(probes=[{"id": k, **({"value": s["v"][last], "at": s["at"][last]} if s["v"][last] is not None else {"error": s.get("error", "This has no value here.")})} for k, s in series.items()], series=series, err=err, adapt=[{"dofs": dofs, "err": err}], elements=int((r.elreg > -2).sum()), quality={"min": float(ql.min()), "mean": float(ql.mean())}, hotspots=spots, balance=books[last], ranges=span, warn=r.warn)
     r.meta["clock"] = dict(times=[float(q) for q in times], end=c.end, stops=c.stops, peak=peak, runs=c.info, balances=books, tol=c.tol); r.tick("post", t); r.meta["time"] = {k: round(v, 3) for k, v in r.time.items()}; r.meta["seconds"] = round(time.time() - r.t0, 3)
     if job.get("ccx"): r.meta["ccx"] = r.ccx_deck()
     if lean: return {"meta": r.meta, "arrays": {}, "run": r}

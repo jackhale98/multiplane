@@ -14,6 +14,7 @@ Object.assign(I, {
   way: '<path d="M2 12h17"/><path d="M22 12 14 8.500v7Z" fill="currentColor" stroke="none"/>',
   fillet: '<path d="M4 20V13A9 9 0 0 1 13 4h7"/><path d="M4 9.500V4h5.5" stroke-dasharray="1.5 2"/>',
   structure: '<path d="M12 2v8M9.5 7 12 10.2 14.5 7"/><path d="M12 11 6 19h12Z"/><path d="M4 19h16M6 22l2-3M11 22l2-3M16 22l2-3"/>',
+  contact: '<path d="M3 12h18"/><path d="m8 3.500 4 4.500 4-4.500M8 20.500 12 16l4 4.500"/>',
   heat: '<path d="M4 20h16"/><path d="M7 16c-2-3 2-4 0-7s1-4 0-6M12 16c-2-3 2-4 0-7s1-4 0-6M17 16c-2-3 2-4 0-7s1-4 0-6"/>',
   flow: '<path d="M4 3v18"/><path d="M4 6h6M4 9h11M4 12h14M4 15h11M4 18h6"/><path d="m16 10 3 2-3 2" />',
   electric: '<path d="M2 12h7M9 6v12M14 9v6M14 12h8"/><path d="M4.5 6v4M2.5 8h4M17.5 8h4"/>',

@@ -61,6 +61,24 @@ def snap(mu=.2, h=1.0):
     s = [(f"k{i}", [k[i], k[(i + 1) % 7]], 1, 0) for i in range(7)] + [(f"n{i}", [n[i], n[(i + 1) % 4]], 2, 0) for i in range(4)]
     return job(s, [("r1", mat(E=2e9, nu=.35)), ("r2", mat())], [dict(kind="fixed", edges=["n2"]), dict(kind="displacement", edges=["k6"], ux=["*", 10, T], uy=0)], [P("Rx", "edge", "Rx", agg="total", edges=["k6"])], "strain", 10.0, h, dict(structure=True, largeDeflection=True), contacts=[touch(["k1", "k2", "k3", "k4", "n0", "n1", "n3"], mu)], time=dict(end=2.0, frames=40, stops=[]))
 
+def anyhook(seed, frames):
+    """Hooks of all sizes, sharp or rounded, that ride over a nose and snap in behind it. Every length, slope, friction and stiffness is drawn at random."""
+    R = np.random.default_rng(seed); u = lambda a, b: float(R.uniform(a, b)); L = u(18, 45); th = L * u(.045, .075); lift = th * u(.5, 1.1); H = lift + u(.4, 1.2) * th; w = math.radians(u(25, 50)); flat = u(.8, 3); rise = H / math.tan(w); air = u(.15, .5) * lift; mu = float(R.choice([0, .1, .2, .3])); E = float(R.choice([5e8, 2e9, 7e10])); round_ = bool(R.random() < .6)
+    x0 = L + flat + rise + u(.1, .6); base = th + air; B = u(3, 8); go = x0 + B - L + u(1.5, 3); K = [[0, 0], [L + flat + rise, 0], [L + flat, th + H], [L, th + H], [L, th], [0, th]]; h = th * u(.4, .6)
+    nose = th + H - lift; N = [[x0, nose], [x0 + B, nose], [x0 + B, nose + 6], [x0, nose + 6]]; K[1] = [K[1][0] + th / math.tan(w), 0]; s = []; r = dict(k={1: .35 * th, 2: .2 * H, 3: .12 * H, 4: .3 * th}, n={0: .25 * H, 1: .25 * H}) if round_ else dict(k={}, n={})
+    for a, P_, left in (("k", K, 1), ("n", N, 2)):
+        n = len(P_); at = np.array(P_); cut = [r[a].get(i, 0) for i in range(n)]; far = [float(np.hypot(*(at[(i + 1) % n] - at[i]))) for i in range(n)]; cut = [c * min(1, *(.8 * far[k] / max(cut[k] + cut[(k + 1) % n], 1e-9) for k in (i - 1, i))) for i, c in enumerate(cut)]; on = lambda i, j: (at[i] + cut[i] * (at[j] - at[i]) / np.hypot(*(at[j] - at[i]))).tolist()
+        for i in range(n):
+            j = (i + 1) % n; s.append((f"{a}{i}", [on(i, j), on(j, i)], left, 0))
+            if cut[j]: s.append((f"{a}{i}", [on(j, i), P_[j], on(j, (j + 1) % n)], left, 0, cut[j] / 3))
+    v = go; j = job(s, [("r1", mat(E=E, nu=.35)), ("r2", mat())], [dict(kind="fixed", edges=["n2"]), dict(kind="displacement", edges=["k5"], ux=["*", v, T], uy=0)], [P("Rx", "edge", "Rx", agg="total", edges=["k5"])], "strain", 10.0, h, dict(structure=True, largeDeflection=True), contacts=[touch(["k0", "k1", "k2", "k3", "n0", "n1", "n3"], mu)], time=dict(end=1.0, frames=frames, stops=[]))
+    I = th ** 3 / 12 * 1e-9 * 10e-3; l = L * 1e-3; k = 3 * E / (1 - .35 ** 2) * I / l ** 3; F = k * lift * 1e-3; return j, dict(side=F, says=f"{'rounded' if round_ else 'sharp'}, arm {L:.0f} by {th:.1f} mm, {math.degrees(w):.0f} degrees, friction {mu}")
+def rides(seed, n=24):
+    """The same ride looked at n and 2 n times must push equally hard at the moments both have, allowing for one moment more or less, press as hard as the theory of beams says, and not at all once it has snapped in. The picture must agree: no stress left in it then."""
+    o = []
+    for f in (n, 2 * n): j, e = anyhook(seed, f); q = solve(j); o.append((np.array(q["meta"]["series"]["Rx"]["v"], float), np.array([abs(c[0].get("F", [0, 0])[1]) for c in q["meta"]["contacts"]]))); A = q["arrays"]; drawn = float(max(np.nanmax(A["svm"]), np.nanmax(A["~svm"].reshape(f + 1, -1)[-1])) / np.nanmax(A["~svm"]))
+    (a, fa), (b, fb) = o; k = np.arange(len(a)) * 2; near = np.stack([b[np.clip(k + s, 0, len(b) - 1)] for s in (-1, 0, 1)]); top = max(np.abs(a).max(), np.abs(b).max()); off = np.maximum(np.maximum(near.min(0) - a, a - near.max(0)), 0)
+    return dict(e, few=a, many=b, apart=float(off.max() / top), press=float(np.median(fb[fb > 0])) / e["side"], end=float(np.abs(b[-2:]).max() / top), drawn=drawn)
 # ---- tests
 @test
 def rolls():
@@ -138,6 +156,10 @@ def hook():
     o = solve(snap()); t = np.array(o["meta"]["clock"]["times"]); f = np.array(o["meta"]["series"]["Rx"]["v"]); up = f[(t > .1) & (t < .5)]; back = f[t > 1.6]
     EI = 2e9 / (1 - .35 ** 2) * 10e-3 * 2e-3 ** 3 / 12; l = .032; lift = .0018; side = 3 * EI * lift / l ** 3; w = math.radians(45); e = side * (math.sin(w) + .2 * math.cos(w)) / (math.cos(w) - .2 * math.sin(w))
     show("snap hook, a straight arm with 45 degrees and friction 0.2", [("hardest push, N", np.abs(f).max(), e, .15)]); holds("past the nose it is free again", np.abs(back).max() < .02 * np.abs(f).max(), f"{np.abs(back).max():.2g} N left")
+@test
+def snaps():
+    for s in (0, 1, 4, 8, 13, 14):
+        r = rides(s); holds(f"hook {s}, {r['says']}", r["apart"] < .02 and .75 < r["press"] < 1.25 and r["end"] < 1e-6 and r["drawn"] < 1e-5, f"presses {r['press']:.2f} times as hard as the theory of beams says; looked at twice as often it differs by {100 * r['apart']:.2g} %; free once it is in")
 @test
 def loose():
     """Parts that nothing but contact holds."""

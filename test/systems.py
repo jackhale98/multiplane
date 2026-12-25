@@ -16,6 +16,7 @@ TUBES = 40 / (1 / (4.364 * .6 * math.pi) + math.log(5 / 4) / (2 * math.pi * 398)
 SCREW = 1e6 * .005 ** 2 / 1200 * (1 - 192 / math.pi ** 5 / 8 * sum(math.tanh(n * math.pi * 4) / n ** 5 for n in (1, 3, 5, 7))) * .04 * .005
 EI2, EI1, KGM = (200e9 * (.02 ** 3 - .01 ** 3) + 70e9 * .01 ** 3) * .04 / 12, (200e9 * .01 + 70e9 * .01) * .04 ** 3 / 12, (7800 * .01 + 2700 * .01) * .04      # a sandwich of two metals: weakest and strongest way, kg per metre
 # a pushed cantilever: its frequency squared falls by .9277 r + .0723 r^2, r the share of the buckling load
+FIT = 200e9 / (1 - .09) * .01 / 20 * (30 ** 2 - 20 ** 2) * (20 ** 2 - 10 ** 2) / (2 * 20 ** 2 * (30 ** 2 - 10 ** 2))      # a tube pressed into a sleeve of the same metal, neither free to grow lengthwise
 COL = math.pi ** 2 * 200e9 * .02 * .005 ** 3 / 12 / 4 / .2 ** 2 / 1000
 KNOWN = {   # name -> [(label, value, reference, tolerance)]
     "bimetal strip": lambda v: [("tip bends (Timoshenko)", v["tip"], bimetal(), .01)],
@@ -30,6 +31,11 @@ KNOWN = {   # name -> [(label, value, reference, tolerance)]
     "screw channel, sideways and through": lambda v: [("flow rate (series solution)", v["rate"], SCREW, .003), ("wall speed", v["across"], .1, 1e-3)],
     "beam made of two metals": lambda v: [("buckles, kN (Euler)", v["push"] / 1e3, math.pi ** 2 * EI2 / 1.5 ** 2 / 1e3, .003), ("first frequency", v["hz"], math.pi / 2 / 1.5 ** 2 * math.sqrt(EI2 / KGM), .003), ("second frequency, the other way", v["second"], math.pi / 2 / 1.5 ** 2 * math.sqrt(EI1 / KGM), .003), ("weight", v["kg"], 1.5 * KGM, 1e-6)],
     "column in the page": lambda v: [("buckling factor (Euler)", v["factor"], COL, .003), ("first frequency, eased by the push", v["hz"], 1.875104 ** 2 / 2 / math.pi * math.sqrt(200e9 * .005 ** 2 / 12 / 7800 / .2 ** 4 * (1 - .9277 / COL - .0723 / COL ** 2)), .004), ("weight", v["kg"], 7800 * .2 * .005 * .02, 1e-6)],
+    "roundings a thousandth of a millimetre apart": lambda v: [("stress is the same all over, most", v["most"], 1e6, 2e-3), ("least", v["least"], 1e6, 2e-3)],
+    "sleeve pressed on a tube": lambda v: [("pressure, MPa (Lame)", v["p"] / 1e6, FIT / 1e6, .003), ("all of it, kN", v["all"] / 1e3, FIT * 2 * math.pi * .02 * .01 / 1e3, .002)],
+    "block held by friction alone": lambda v: [("passed on", v["net"], math.hypot(150, 1000), 1e-6), ("pressed together", v["press"], 1000, 1e-6)],
+    "warm bars that close a gap": lambda v: [("push (bar theory)", v["push"], 200e9 * (.24 - .05) / 200 * 2e-4, 1e-3), ("pressure over the warm, wider end, MPa", v["p"] / 1e6, 200e3 * (.24 - .05) / 200 / (1 + 12e-6 * 100), 1e-4)],
+    "cold bars that stay apart": lambda v: [("gap left, mm", v["gap"], .05 - 200 * 12e-6 * 10, 1e-3), ("no push", 1 + v["push"], 1, 1e-9)],
     "two separate bodies": lambda v: [("heat A", v["qa"], 2, 1e-5), ("heat B", v["qb"], 8, 1e-5), ("twice the pull, twice the stretch", v["ub"] / v["ua"], 2, 1e-5)],
 }
 def gaps(b, axi=False):
@@ -37,7 +43,7 @@ def gaps(b, axi=False):
     if b.get("heat"):
         h = b["heat"]; into = list(h["into"].values()); out.append(("heat balance", abs(h["generated"] + sum(into) - h.get("carriedOut", 0)) / max([abs(h["generated"])] + [abs(q) for q in into] + [1e-6]), .03))
     if b.get("force"):
-        f = b["force"]; f = {k: [0, v[1]] if axi else v for k, v in f.items()}      # in a round part, sideways forces cancel around the ring
+        f = b["force"]; f = {k: [0, v[1]] if axi else v for k, v in f.items() if k != "size"}      # in a round part, sideways forces cancel around the ring
         s = max(math.hypot(*f["applied"]), math.hypot(*f["reaction"]), 1e-9); g = math.hypot(f["applied"][0] + f["reaction"][0], f["applied"][1] + f["reaction"][1]); out.append(("force balance", g / s if s > 1e-6 else 0, 1e-3))
     return out
 def one(a):

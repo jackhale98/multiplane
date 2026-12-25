@@ -52,6 +52,7 @@ export const CONDITIONS = {
   traction: ['structure', 'Load per area', 'A load in a set direction, which may vary along the edge.', [['tx', 'Sideways', 'MPa', 1e6, '0', XY], ['ty', 'Up', 'MPa', 1e6, '-1', XY], ['tz', 'Towards you', 'MPa', 1e6, '0', XY]]],
   moment: ['structure', 'Bending moment', 'Turns the edge, as a stiff arm bolted to it would. A plus value stretches the front face and pushes the back face together.', [['M', 'Along the whole edge', 'N·m', 1, '1', []]]],
   spring: ['structure', 'Elastic bed', 'Rests on something springy, such as a gasket or soil.', [['k', 'Stiffness', 'MPa/mm', 1e9, '10', []]]],
+  contact: ['structure', 'Contact', 'Lets parts press on each other, slide and come apart. Regions that share an edge are glued together until you put this on it. For parts drawn a little apart, choose the edges that may meet, on both of them.', [['mu', 'Friction', '', 1, '0.2', []], ['gap', 'Size', 'mm', 1, '0.01', XY]]],
   face: ['structure', 'Face pressure', 'Pushes on the whole face of a region, such as wind, water or a vacuum behind it.', [['p', 'Pressure', 'kPa', 1e3, '1', XY]]],
   bed: ['structure', 'Soft backing', 'The region rests on something springy, such as foam or soil. It holds on both ways, as if glued.', [['k', 'Stiffness', 'kPa/mm', 1e6, '10', []]]],
   cargo: ['structure', 'Carried mass', 'Things fixed to the region, such as parts on a circuit board. They add weight and slow down vibration, but no stiffness.', [['m', 'Mass', 'g', 1e-3, '50', []]]],
@@ -80,7 +81,7 @@ export const CONDITIONS = {
 export const ON_FACE = ['face', 'bed', 'cargo', 'warp', 'faceair'];      // what acts on the front or the back of a flat part
 export const ON_REGION = ['through', 'coil', 'magnet', 'electrode', 'charge', ...ON_FACE];      // these go on regions, the others on edges
 // Some conditions only make sense for some shapes. `offered` says whether one works with the shape of the project.
-const ONLY = { hinge: ['plate'], moment: ['plate'], face: ['plate'], bed: ['plate'], cargo: ['plate'], warp: ['plate'], faceair: ['plate', 'stress'] };
+const ONLY = { contact: ['stress', 'strain', 'axi'], hinge: ['plate'], moment: ['plate'], face: ['plate'], bed: ['plate'], cargo: ['plate'], warp: ['plate'], faceair: ['plate', 'stress'] };
 export const offered = (kind, mode) => !ONLY[kind] || ONLY[kind].includes(mode);
 export const worksWith = kind => (ONLY[kind] || []).map(k => MODES[k][0]).join(' or ');
 const PLATED = { fixed: ['Fixed', 'Clamps the edge. It can\'t move or tilt.'], roller: ['Symmetry line', 'The other half of a symmetric plate lies on the far side of this edge and need not be drawn.'], pressure: ['Pressure on the edge', 'Pushes on the narrow side of the plate, within the page. For wind or water on its front, select the region instead.'] };
@@ -96,13 +97,13 @@ export const MIRROR = { along: 'runs along it', across: 'crosses it squarely' },
 export const phyOf = (kind, ph) => kind === 'mirror' && ph.static && !ph.magnetic ? 'static' : CONDITIONS[kind][0];
 export const serves = (kind, ph) => !!ph[phyOf(kind, ph)];
 // the pull of a field follows the parts as they move, unless told not to. A plate or the section of a beam has no gap to close
-export const couples = m => !!m.physics.structure && !!(m.physics.static || m.physics.magnetic) && !['beam', 'plate'].includes(m.physics.mode), follows = m => couples(m) && m.physics.follow !== false;
+export const couples = m => !!m.physics.structure && !!(m.physics.static || m.physics.magnetic) && !['beam', 'plate'].includes(m.physics.mode), touches = m => !!m.physics.structure && !['beam', 'plate'].includes(m.physics.mode) && Object.values(m.bcs).some(b => b.kind === 'contact' && b.edges.length), follows = m => couples(m) && !touches(m) && m.physics.follow !== false;
 export const wired = kind => kind === 'electrode' || kind === 'foil', loaded = kind => kind === 'charge' || kind === 'film';      // what holds a voltage, what holds charge in place
 // These also work on a single point. A shared force is split equally between its points.
 export const DRIVE = { speed: ['U', 'Speed'], rate: ['Q', 'Flow rate'], drop: ['G', 'Pressure drop'] };      // what sets the flow along a channel
 // `timed`: the project follows changes over time, where a coil can also be fed with a voltage or be one solid bar
 export const swinging = ph => !!((ph.magnetic || ph.static) && ph.ac && ph.mode !== 'beam' && ph.mode !== 'plate');      // alternating currents, averaged over a swing
-export const fieldsOf = (b, ph, over) => { const timed = over || swinging(ph); return CONDITIONS[b.kind][3].filter(([k]) => ['Fz', 'tz', 'uz'].includes(k) ? ph.mode === 'plate' : b.kind === 'coil' ? { N: !(timed && b.solid), fill: !(timed && b.solid), I: !(timed && b.feed === 'voltage'), U: timed && b.feed === 'voltage', Rx: timed && b.feed === 'voltage', phase: swinging(ph) && !b.steady }[k] : wired(b.kind) ? { U: b.feed !== 'charge', Q: b.feed === 'charge', phase: swinging(ph) && !b.steady && b.feed !== 'charge' }[k] : loaded(b.kind) ? (k === 'Q') === (b.per !== 'each') : b.kind === 'inlet' && k === 'T' ? ph.heat : b.kind === 'magnet' ? k === 'angle' ? b.pole === 'angle' : ['out', 'in'].includes(b.pole) && ph.mode !== 'axi' : b.kind !== 'through' ? true : k === 'T' || k === 'at' ? ph.heat : k === DRIVE[b.drive || 'speed'][0]).map(q => (b.kind === 'coil' || wired(b.kind) && q[0] === 'U') && swinging(ph) && !b.steady && (q[0] === 'I' || q[0] === 'U') ? [q[0], `${q[1]}, rms`, ...q.slice(2)] : q); };      // the ones that count now
+export const fieldsOf = (b, ph, over) => { const timed = over || swinging(ph); return CONDITIONS[b.kind][3].filter(([k]) => b.kind === 'contact' ? k !== 'gap' || ['play', 'press'].includes(b.fit) : ['Fz', 'tz', 'uz'].includes(k) ? ph.mode === 'plate' : b.kind === 'coil' ? { N: !(timed && b.solid), fill: !(timed && b.solid), I: !(timed && b.feed === 'voltage'), U: timed && b.feed === 'voltage', Rx: timed && b.feed === 'voltage', phase: swinging(ph) && !b.steady }[k] : wired(b.kind) ? { U: b.feed !== 'charge', Q: b.feed === 'charge', phase: swinging(ph) && !b.steady && b.feed !== 'charge' }[k] : loaded(b.kind) ? (k === 'Q') === (b.per !== 'each') : b.kind === 'inlet' && k === 'T' ? ph.heat : b.kind === 'magnet' ? k === 'angle' ? b.pole === 'angle' : ['out', 'in'].includes(b.pole) && ph.mode !== 'axi' : b.kind !== 'through' ? true : k === 'T' || k === 'at' ? ph.heat : k === DRIVE[b.drive || 'speed'][0]).map(q => (b.kind === 'coil' || wired(b.kind) && q[0] === 'U') && swinging(ph) && !b.steady && (q[0] === 'I' || q[0] === 'U') ? [q[0], `${q[1]}, rms`, ...q.slice(2)] : q); };      // the ones that count now
 export const AT_POINT = { fixed: 'Holds the point still. The part can still turn about it.', hinge: 'Holds the point at its height. The plate can still tilt there.', displacement: 'Moves the point by a known amount. Leave one blank to let that direction move freely.', force: 'A total force. If it has several points, they share it equally.' };
 // field -> [label, unit shown, SI -> shown, physics, needs]
 export const FIELDS = {
@@ -134,12 +135,15 @@ export const WHOLE = {      // of the part or beam as a whole
   closed: ['Share of the gap closed', '%', 100, 'structure', 'gap'], eased: ['Stiffness the pull takes', '%', 100, 'structure', 'snap'], snapU: ['Voltage that snaps it shut', 'V', 1, 'static', 'snap'], snapI: ['Current that snaps it shut', 'A', 1, 'magnetic', 'snap'], snapf: ['Room before it snaps shut', '×', 1, 'structure', 'snap'],
 };
 export const OWN = { ...CHANNEL, ...PULL, ...WOUND, ...PUSH, ...WIRED };      // totals of whole regions
+export const TOUCH = {      // of a contact, with the solver's own name for it
+  cforce: ['Net force passed on', 'N', 1, 'structure', 'touch', 'force'], csqueeze: ['Total pressing force', 'N', 1, 'structure', 'touch', 'squeeze'], crub: ['Total rubbing force', 'N', 1, 'structure', 'touch', 'rub'], cpmax: ['Highest contact pressure', 'MPa', 1e-6, 'structure', 'touch', 'pmax'], clength: ['Length that touches', 'mm', 1, 'structure', 'touch', 'length'], cslip: ['Farthest slide', 'mm', 1, 'structure', 'touch', 'slip'], cgap: ['Narrowest gap', 'mm', 1, 'structure', 'touch', 'gap'],
+};
 // a number with the prefix that suits it, or that suits the largest of its kind: [number, unit, scale]
 export const si = (v, u, top = Math.abs(v)) => { const P = [[1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'], [1e-15, 'f']], [s, p] = P.find(q => top >= q[0] * .9995) || (top ? P.at(-1) : P[2]); return [v / s, p + u, s]; };
 export const newton = f => { const [v, u] = f >= .01 && f < 1e3 ? [f, 'N'] : si(f, 'N'); return [fmt(v, 3), u]; };
-export const fits = (need, m) => need === 'timed' ? !!m.time?.on || swinging(m.physics) : need === 'swing' ? swinging(m.physics) : need === 'plate' ? m.physics.mode === 'plate' : need === 'gap' ? follows(m) : need === 'snap' ? follows(m) && !m.time?.on : true;      // can this be measured here
+export const fits = (need, m) => need === 'timed' ? !!m.time?.on || swinging(m.physics) : need === 'swing' ? swinging(m.physics) : need === 'plate' ? m.physics.mode === 'plate' : need === 'touch' ? touches(m) : need === 'gap' ? follows(m) : need === 'snap' ? follows(m) && !m.time?.on : true;      // can this be measured here
 export const SNAPS = { snapU: 1, snapI: 1, snapf: 1 };      // these need a search for the point where a gap snaps shut
-export const QTY = { ...FIELDS, ...TOTALS, ...OWN, ...WHOLE };
+export const QTY = { ...FIELDS, ...TOTALS, ...OWN, ...WHOLE, ...TOUCH };
 // what a field is called depends on what is out of the page
 export const nameOf = (k, mode) => mode === 'axi' && k === 'szz' ? 'Hoop stress' : mode === 'plate' && { sxx: 'Stress in x, front', syy: 'Stress in y, front', sxy: 'Shear stress, front' }[k] || mode === 'beam' && { szz: 'Stress along the beam', umag: 'Section squash', ux: 'Section squash sideways', uy: 'Section squash up' }[k] || QTY[k][0];
 export const ENDS = { pp: 'Pinned at both ends', ff: 'Fixed at both ends', fp: 'Fixed and pinned', fc: 'Fixed and free', free: 'Free at both ends' };

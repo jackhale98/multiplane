@@ -38,6 +38,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `py/magnetics.py`, `py/swing.py` | Magnetic fields, the open space around the part, and alternating currents |
 | `py/charges.py`, `js/statics.js`, `js/lines.js` | Electric fields of electrodes and charge, their panels, and their field lines |
 | `py/moving.py`, `js/gaps.js` | Parts that move in the field that pulls on them, and the point where a gap snaps shut |
+| `py/contact.py`, `js/contact.js` | Parts that press on each other, slide and come apart |
 | `py/march.py`, `js/time.js`, `js/clock.js` | Steps through time, how a load varies, and the time bar |
 | `py/plates.py`, `js/sheet.js`, `js/tilt.js` | Plates that bend out of the page, and the tilted view of them |
 | `py/modes.py`, `js/shapes.js` | Natural frequencies and buckling, and how they are named and drawn |
@@ -144,6 +145,25 @@ When a magnet or a voltage pulls a part closer, the gap shrinks and the pull gro
 
 Checked against the same parts drawn in their moved place, which uses none of this: movements agree within 0.1%, and the voltage or current at the snap within 0.1%. That includes round plates, a saturating core, alternating current, and a pressure that helps to close the gap. Thin beams pulled by a voltage come within 0.8% of beam theory. A plate that is switched on at once snaps at 91.80% of the slow voltage, where a single mass on a spring gives 91.86%.
 
+## Parts that touch
+
+Put a **Contact** on the edges where parts can meet: a pin in a hole, a press fit, a cam on a follower, a hook that snaps in. The app lists the places in your drawing where parts are close, or you pick the edges yourself. Regions that share an edge are glued together until you do.
+
+- **Fit**: as drawn, with some play, or pressed together with an overlap you type. No need to draw either.
+- **Friction**: parts stick until they rub as hard as friction allows, and then slide. One spot can stick while the next slides.
+- **Any shape, any movement**: flat on flat, round in round, a corner on a face. Parts can start apart, slide past each other and let go again. Movements are followed at true size.
+- **With other physics**: heat that makes parts grow, the pressure of a flow, magnetic and electric pull, and loads that change slowly over time.
+
+Results are the pressure drawn along the edge, the forces passed on, how much of it touches, sticks and slides, and the gap that is left. The mesh gets finer by itself where parts touch along a short stretch, and the app says when it is still too coarse for the highest pressure.
+
+Checked against textbook answers: cylinders and a ball pressed on a flat (highest pressure within 1.5%), press fits (0.3%), partial slipping, a beam that meets a stop. To see that it works in general, and not only for shapes we thought of, it was also tried on problems made at random:
+
+- 280 loose discs, pins, wedges, stacks, rings, punches and odd-shaped lumps, from a tenth of a millimetre to a metre. Every answer has to balance its loads, keep the parts out of each other, and rub no harder than friction allows.
+- 25 more solved in CalculiX as well, node by node: movements agree within 0.6%, stresses within 5% of the peak and mostly within 1%.
+- 48 snap hooks pushed past a ledge, compared with beam theory and with the same run in twice as many moments. 44 agree. Three with perfectly sharp corners stop with a message, because corner on corner has no single answer; rounding one corner a little helps. One did not finish within the time limit of the test.
+
+It does not cover natural frequencies, buckling, parts that swing with their own mass, bending plates or beams. Each part needs a support, or contact and friction that hold it. A gap that closes doesn't let more heat or current through, and with contact the pull of a magnet or a voltage keeps to the shape as drawn.
+
 ## Change over time
 
 Choose *Over time* in Set up, say how long to follow it, and choose how each load changes: it ramps, is on for a while, goes on and off, swings back and forth, or follows a table you paste. A formula can also use `t`, the time in seconds.
@@ -175,7 +195,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/validate.py` | Published and closed-form answers, native NGSolve |
 | `node test/browser-bench.mjs` | The same answers inside Chromium |
 | `node test/points.mjs` | Placing points, loads and supports on points and corners, and that every arrow points the way the solver pushes |
-| `python3 test/systems.py` | Twenty-three systems unlike the examples: several solids, several fluids, separate bodies, flow through the page. Known answers, and heat and force balances |
+| `python3 test/systems.py` | Thirty-three systems unlike the examples: several solids, several fluids, separate bodies, parts that touch, flow through the page. Known answers, and heat and force balances |
 | `python3 test/shapes.py` | Frequencies and buckling: textbook answers, and CalculiX on the same mesh and as 3D beams (needs `ccx`). Add `known`, `flat` or `beams` to run one part |
 | `python3 test/bending.py` | Plates: textbook answers, and CalculiX with shells and with a 3D model (needs `ccx`). Add part of a group's name to run only that |
 | `python3 test/magnets.py` | Magnetics: textbook answers, mirror lines, heat and stress from a coil, and the same magnet in GetDP (needs `getdp`). Add part of a group's name to run only that |
@@ -183,7 +203,9 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/swings.py` | Alternating currents: closed-form answers, and runs that follow every swing. Add part of a test's name to run only that |
 | `python3 test/statics.py` | Electrostatics: textbook answers, a current and a voltage at once, and a bushing in GetDP (needs `getdp`). Add part of a test's name to run only that |
 | `python3 test/gaps.py` | Gaps that close: the same parts drawn in their moved place, beam theory, and a mass on a spring. Add part of a test's name to run only that |
-| `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`) |
+| `python3 test/contact.py` | Parts that touch: textbook answers, the same problem set up in other forms, snap hooks made at random. Add part of a test's name to run only that |
+| `python3 test/lumps.py 0 60` | Random parts that touch. Give the first and last number, and `kinds`, `lumps` or `rounded` to run only those |
+| `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`). Add `touch` for random parts that touch |
 
 The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The three browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` needs `PY` set to the Python that has NGSolve.
 
@@ -192,12 +214,13 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 - Over time: flow through the page is settled from the start and doesn't change; the part around it warms and cools. Beams, frequencies and buckling have no time in them.
 - Magnetics: no iron loss from laminations, steel doesn't lose its magnetism when very hot (above about 770 °C for plain steel), and no currents from moving through the field. Iron keeps no magnetism of its own, and magnets are taken as linear. A flat part is treated as a slice of a long one, so the field that spreads at its two faces is left out. Current from the electric physics makes no magnetic field; use a coil.
 - Electrostatics: metal is a perfect conductor and insulators don't leak, so charge doesn't creep through or along them over time. Sparks and corona are not modelled.
-- Gaps that close: what happens once parts touch is not modelled. The pull keeps to the shape as drawn when currents build up in solid metal over time, when a coil is fed with a voltage over time, and when solid steel is followed through its real swings. The app says so if the parts then move a good part of the gap. A moving part doesn't induce currents or voltage by moving.
+- Gaps that close: with this the run ends where parts meet. Use a contact to go on from there, but then the pull keeps to the shape as drawn. It also keeps to the shape as drawn when currents build up in solid metal over time, when a coil is fed with a voltage over time, and when solid steel is followed through its real swings. The app says so if the parts then move a good part of the gap. A moving part doesn't induce currents or voltage by moving.
 - Incompressible flow, and smooth (laminar) when it runs in the page. No rough walls, boiling or free surfaces.
 - Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
 - Plates are flat to begin with: no curved shells, folds or one-sided ribs. Magnetics and electrostatics don't work on them.
 - Frequencies and buckling: round parts that go oval are not covered. A beam has the same section and bending moment all along, no twisting load, and doesn't bend under its own weight. Fluid pressure is not passed to it.
-- Elastic materials. No plasticity, contact or fatigue.
+- Elastic materials. No plasticity, wear or fatigue.
+- Contact: see [Parts that touch](#parts-that-touch) for what it leaves out.
 - Flow and heat push on the structure, but the moving structure does not change the flow.
 - CalculiX is export only. It models a thin plate as a 3D slab, so an exported plate can show peaks a few percent different from the ones here. The gap shrinks with thinner plates and finer meshes.
 - Stresses at sharp inside corners, and right at a point that is pushed or held, have no true value. The app marks them. Round the corner, use a short edge instead of the point, or measure a little way off.

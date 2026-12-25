@@ -106,12 +106,14 @@ def prepare(r):
 class Sum:
     """A stiffness matrix with the equations of the contact added below and beside it."""
     def __init__(self, n): self.n = n; self.key = None; self.extra = np.empty(0, np.int64); self.height = n; self.changed = True
-    def add(self, mat, m, i, j, val):
+    def add(self, mat, m, i, j, val, soon=None):
         v, c, r = (np.asarray(q) for q in mat.CSR()); N = self.n + m; self.height = N
         if self.key is None or len(self.key) != len(c) or self.m != m: self.m = m; self.key = np.repeat(np.arange(self.n, dtype=np.int64), np.diff(r.astype(np.intp))) * N + c; self.extra = np.empty(0, np.int64); self.all = None
         k = i.astype(np.int64) * N + j; u, back = np.unique(np.r_[k, j.astype(np.int64) * N + i], return_inverse=True); w = np.bincount(back.reshape(-1)[:len(k)], val, len(u))      # the pattern is kept symmetric
         if self.all is None or not (len(self.all) and (self.all[np.minimum(np.searchsorted(self.all, u), len(self.all) - 1)] == u).all()):
-            miss = u[self.key[np.minimum(np.searchsorted(self.key, u), len(self.key) - 1)] != u]; self.extra = np.union1d(self.extra, miss); self.spot = np.searchsorted(self.key, self.extra) + np.arange(len(self.extra)); n = len(self.key) + len(self.extra)
+            miss = lambda a: u[a[np.minimum(np.searchsorted(a, u), len(a) - 1)] != u] if len(a) else u
+            if soon: i, j = soon(); k = i.astype(np.int64) * N + j; w_, u_ = u, w; u = np.unique(np.r_[u, k, j.astype(np.int64) * N + i]); w = np.zeros(len(u)); w[np.searchsorted(u, w_)] = u_      # what is likely to follow, so that the pattern lasts longer
+            new = miss(self.key) if self.all is None else miss(self.all); self.extra = np.sort(np.r_[self.extra, new], kind="stable"); self.spot = np.searchsorted(self.key, self.extra) + np.arange(len(self.extra)); n = len(self.key) + len(self.extra)
             self.old = np.ones(n, bool); self.old[self.spot] = False; self.all = np.empty(n, np.int64); self.all[self.old] = self.key; self.all[self.spot] = self.extra; self.ptr = np.searchsorted(self.all, np.arange(N + 1, dtype=np.int64) * N).astype(np.int64); self.col = (self.all % N).astype(np.int32); self.changed = True
         self.val = np.zeros(len(self.all)); self.val[self.old] = v; self.val[np.searchsorted(self.all, u)] += w; return self
     def CSR(self): return self.val, self.col, self.ptr
@@ -135,7 +137,7 @@ class Faces:
         self.len = np.hypot(*(self.X[:, 1] - self.X[:, 0]).T); lab = np.arange(self.n); first = {}
         for i in range(self.n): first[(C[i], int(self.dof[i, 0]))] = i      # chains of pieces that follow each other
         nxt = [(i, first.get((C[i], int(self.dof[i, 1])))) for i in range(self.n)]; way = lambda i, s: self.slope(np.array(s)) @ self.X[i]
-        nxt = [(i, j) for i, j in nxt if j is not None and (lambda a, b: a @ b > -.85 * np.hypot(*a) * np.hypot(*b))(way(i, 1.), way(j, 0.))]      # but not round the tip of a joint, back along the other face
+        nxt = [(i, j) for i, j in nxt if j is not None and (lambda a, b: a @ b > -.85 * np.hypot(*a) * np.hypot(*b) or a[0] * b[1] > a[1] * b[0])(way(i, 1.), way(j, 0.))]      # but not round the end of a slit, back along its other face. A pointed tip has the part itself between its faces
         while True:
             old = lab.copy()
             for i, j in nxt: lab[i] = lab[j] = min(lab[i], lab[j])
@@ -174,6 +176,7 @@ class Contact:
             stat = {c: order(c) for c in L}; far, long = (max(q[i] for q in stat.values()) for i in (0, 1)); ch = sorted(L, key=lambda c: (round(math.log(far / stat[c][0]) / math.log(1.5)), round(1 - stat[c][1] / long, 6), -stat[c][2], c))      # the coarser, longer and stiffer face leads
             for z, c in enumerate(ch): self.rank[F.chain == c] = z; (master if z < len(ch) - 1 else slave)[F.chain == c] = True; z and slave.__setitem__(F.chain == c, True)
             self.info.append(dict(id=q["id"], single=len(ch) < 2))
+            for z, c in enumerate(ch[:-1]): i = F.chain == c; slave |= i & (2 * F.len < max(F.len[F.chain == d].max() for d in ch[z + 1:]))      # small pieces, such as a rounding, that may meet a much longer one: there it is the other way round
         if not F.n: raise EngineError("contact", "The edges chosen for contact don't belong to a solid part.")
         self.s, self.m = np.flatnonzero(slave), np.arange(F.n); self.ne = len(self.s); co = [q for q in F.corners if np.unique(F.chain[F.cond == F.cond[q[0]]]).size > 1 for _ in (0, 1)]; self.s = np.r_[self.s, np.array([q[0] for q in co], int)]
         # the nodes that carry the pressure: shared along a smooth face, two at a corner
@@ -202,17 +205,21 @@ class Contact:
         self.idx = np.r_[S.idx, V.ndof + np.arange(2 * self.n if self.rubs else self.n)]; self.K = engine.DirectSolver(self.idx, np.vstack([S.xy, self.xl, self.xl])); self.K.last_ones = np.arange(len(self.idx)) >= len(S.idx); self.size = float(np.ptp(F.X[:, :2].reshape(-1, 2), axis=0).max()) if F.n else 1.0
         self.pin = np.zeros(V.ndof)
         deep = r.job["thickness"] * MM if not r.axi else self.size; self.stiff = min(E.values()) * deep; self.grain = 1e-14 * max(E.values()) * deep;      # grain: rounding in the forces for every metre that something moves
-        self.gone = False; self.away = self.stay = None; self.land = np.full(self.n, np.nan); self.trend = None
-        if loose:      # parts that only the contact holds: every corner of their triangles with its share of the area
-            T_ = np.array([[v.nr for v in el.vertices] for el in r.own.Elements(VOL)]); X_ = np.array([p.point for p in r.own.vertices])[T_]; D_ = X_[:, 1:] - X_[:, :1]; w_ = np.zeros(r.own.nv); np.add.at(w_, T_, np.abs(D_[:, 0, 0] * D_[:, 1, 1] - D_[:, 0, 1] * D_[:, 1, 0])[:, None])
+        self.gone = False; self.met = self.away = self.stay = None; self.land = np.full(self.n, np.nan); self.trend = None
+        if self.n:      # every corner of the triangles with its share of the area. Parts that only the contact holds are held back by it while they look for their place, and so is everything while something snaps
+            T_ = np.array([[v.nr for v in el.vertices] for el in r.own.Elements(VOL) if el.mat in r.solids], int).reshape(-1, 3); X_ = np.array([p.point for p in r.own.vertices])[T_]; D_ = X_[:, 1:] - X_[:, :1]; w_ = np.zeros(r.own.nv); np.add.at(w_, T_, np.abs(D_[:, 0, 0] * D_[:, 1, 1] - D_[:, 0, 1] * D_[:, 1, 0])[:, None])
             for I in loose: self.pin[I] = self.pin[I + self.h] = w_[I] / w_[I].sum()
-        self.safe = max(2 * float(np.median(F.len)), .04 * self.size); self.near = self.fixed = None; self.warm = warm; self.steps = 0; self.rounds = 0
+            self.drag = np.zeros(V.ndof); self.drag[:len(w_)] = self.drag[self.h:self.h + len(w_)] = w_ / w_.sum(); self.drag[~free] = 0
+        self.safe = max(2 * float(np.median(F.len)), .04 * self.size); self.near = self.fixed = self.beside = None; self.warm = warm; self.steps = 0; self.rounds = 0
 
     # ---- where each point meets the other side
     def meet(self, vec):
+        if self.met is None or self.stay is not None or not np.array_equal(self.met[0], vec): q = self.meets(vec); self.met = (vec.copy(), q) if self.stay is None else None; return dict(q)
+        return dict(self.met[1])
+    def meets(self, vec):
         """The nearest place on the other side for every point, with the direction away from it and the distance."""
         F, h = self.F, self.h; U = np.stack([vec[F.dof], vec[F.dof + h]], -1); Y = F.X + U; xs = np.einsum("igk,ikc->igc", self.Ns, Y[self.s]); ts = np.einsum("igk,ikc->igc", self.Ds, Y[self.s]); ns = np.stack([ts[..., 1], -ts[..., 0]], -1); ne = self.ne; al = self.along(vec); al = (al[:, 1] - al[:, 0]) * self.cway[:, None]; ns[ne:] = np.stack([al[:, 1], -al[:, 0]], -1)[:, None]; ns /= np.maximum(np.hypot(ns[..., 0], ns[..., 1]), 1e-300)[..., None]
-        ok = (F.cond[self.s][:, None] == F.cond[self.m]) & ((self.rank[self.m] < self.rank[self.s][:, None]) | (np.arange(len(self.s)) >= ne)[:, None]) & (F.chain[self.s][:, None] != F.chain[self.m]); q = np.linspace(0, 1, 5); C = np.einsum("gk,mkc->mgc", F.shape(q), Y[self.m]); mid = C[:, 2]; rad = np.hypot(*(C - mid[:, None]).transpose(2, 0, 1)).max(1)
+        up = self.rank[self.m] < self.rank[self.s][:, None]; ls = F.len[self.s][:, None]; lm = F.len[self.m]; ok = (F.cond[self.s][:, None] == F.cond[self.m]) & (np.where(up, ls <= 2 * lm, (self.rank[self.m] > self.rank[self.s][:, None]) & (lm > 2 * ls)) | (np.arange(len(self.s)) >= ne)[:, None]) & (F.chain[self.s][:, None] != F.chain[self.m]); q = np.linspace(0, 1, 5); C = np.einsum("gk,mkc->mgc", F.shape(q), Y[self.m]); mid = C[:, 2]; rad = np.hypot(*(C - mid[:, None]).transpose(2, 0, 1)).max(1)
         ns_, ng = xs.shape[:2]; cs = xs.mean(1); rs = np.hypot(*(xs - cs[:, None]).transpose(2, 0, 1)).max(1); D = np.hypot(*(cs[:, None] - mid).transpose(2, 0, 1)); D[~ok] = np.inf; k = min(12, len(self.m)); cand = np.argpartition(D - rad, k - 1, axis=1)[:, :k]; good = np.isfinite(np.take_along_axis(D, cand, 1)); mine = good & ((self.side[:, None] < 0) | (F.odd[cand] == self.side[:, None]))
         A, B = C[cand][:, :, :-1], C[cand][:, :, 1:]; d = B - A; L2 = np.maximum((d ** 2).sum(-1), 1e-300); v = xs[:, :, None, None] - A[:, None]; t = np.clip((v * d[:, None]).sum(-1) / L2[:, None], 0, 1); e = v - t[..., None] * d[:, None]; dist = np.hypot(e[..., 0], e[..., 1]); every = np.where(good[:, None, :, None], dist, np.inf).reshape(ns_, ng, -1); by = every.argmin(-1); far = np.take_along_axis(every, by[..., None], -1)[..., 0]
         side = (e[..., 0] * d[:, None, ..., 1] - e[..., 1] * d[:, None, ..., 0]).reshape(ns_, ng, -1); out = np.take_along_axis(side, by[..., None], -1)[..., 0] > 0; by = np.take_along_axis(cand, by // 4, 1)      # is it outside the other part, going by the nearest place of all?
@@ -248,13 +255,17 @@ class Contact:
     def point(self, vec, q):
         """A corner counts on its own only while it points at the other side; lying flat, its faces do the work."""
         ne, nl = self.ne, self.nl
-        if len(self.sharp): a = self.tilt = (self.along(vec) * q["n"][ne:, :1]).sum(-1).min(1); self.sharp = self.sharp | ((a > .01) | (self.deep(q)[1] > 1e-3)) & (not self.frozen); w = self.w[ne:, 0] * q["on"][ne:, 0] * q["fade"][ne:, 0] * self.sharp; q["w"][ne:, 0] = w; q["M"][nl:] = w
+        if len(self.sharp):
+            a = self.tilt = (self.along(vec) * q["n"][ne:, :1]).sum(-1).min(1); self.sharp = self.sharp | ((a > .01) | (self.deep(q)[1] > 1e-3)) & (not self.frozen); w = self.w[ne:, 0] * q["on"][ne:, 0] * q["fade"][ne:, 0] * (self.sharp & (a > -.25));      # it can't push on what one of its own faces runs into: then it's the other side's corner that touches
+            q["w"][ne:, 0] = w; q["M"][nl:] = w
 
     def deep(self, q):      # how far the faces and the corners have sunk into the other side, and the same against the length of an edge of the mesh
         z = np.where(q["on"], np.maximum(-q["g"], 0), 0); return z[:self.ne], z[self.ne:, 0] / self.F.len[self.s[self.ne:]]
 
     def states(self, q, at=None):
-        M = np.maximum(q["M"], 1e-300); soft = 1e3 * self.give; tn = self.lam[:, 0] - q["G"] / M / soft; s = np.where((tn > 0) & (q["M"] > 1e-3 * self.M), STICK, APART)
+        M = np.maximum(q["M"], 1e-300); soft = 1e3 * self.give; tn = self.lam[:, 0] - q["G"] / M / soft
+        if at is not None: tn = np.where((at[0] > 0) & (self.lam[:, 0] > 0), self.lam[:, 0], tn)      # what carries load goes on touching, even if a step round a curve has opened it for the moment
+        s = np.where((tn > 0) & (q["M"] > 1e-3 * self.M), STICK, APART)
         if self.rubs:      # what closes a gap in this step rubs from the place where it lands. If that can't be told yet, it may move along by as much as the gap without rubbing
             told = np.isfinite(self.land); land = np.where(told, self.land, 0); tt = self.lam[:, 1] - (q["S"] / M - land) / soft; free = np.where(told, 0, self.was) / soft; most = self.mu[self.lcond] * np.maximum(tn, 0); much = np.abs(tt) - free; way = np.sign(tt); on = s == STICK
             gone = free > 0; edge = 1e-7 * (most + free); a_ = 0 if at is None else np.where(at[0] == SMOOTH, edge, -edge); b_ = 0 if at is None else np.where((at[0] == FORTH) | (at[0] == BACK), -edge, edge)      # a node on the border stays what it was
@@ -264,11 +275,30 @@ class Contact:
             s = np.where(on, np.where(to >= 2, FORTH, np.where(to <= -2, BACK, np.where(gone & (to == 0), SMOOTH, STICK))), s); self.rest = np.where((s == STICK) & gone, -np.sign(to) * self.was, np.where(s == STICK, land, 0.0))
         return s
 
+    def wait(self, q, st, was):
+        """While those that touch are still finding their place, they leave a gap or an overlap themselves. What looks like touching next to them then says little, so it waits."""
+        M = np.maximum(q["M"], 1e-300); g = q["G"] / M; new = (was == APART) & (st > 0)
+        if not new.any(): return st
+        off = np.zeros(len(self.conds)); np.maximum.at(off, self.lcond, np.where((was > 0) & (q["M"] > 1e-3 * self.M), np.abs(g + self.sliver(q) * self.lam[:, 0]), 0)); return np.where(new & (-g < 3 * off[self.lcond]), APART, st)
+    def calm(self, st, q):
+        """Points close together can push and pull with huge forces that cancel. Those that let go hand on their share, so that the total stays and the next step isn't led astray."""
+        f = self.lam[:, 0] * q["M"]; bad = (st == APART) & (f < 0)
+        if not bad.any(): return
+        up = (st > 0) & (f > 0); sum_ = lambda on: np.bincount(self.lcond[on], f[on], len(self.conds)); a = sum_(up); s = np.clip((a + sum_(bad)) / np.where(a > 0, a, 1), 0, 1)[self.lcond]; self.lam *= np.where(up, s, np.where(bad, 0, 1))[:, None]; self.push(q)
+    def sliver(self, q): return (1e-6 + 1e-2 * (1 - np.minimum(q["M"] / np.maximum(self.M, 1e-300), 1)) ** 4) * self.give      # a node with only a sliver of the other side in front of it gives way a little
     def first(self, q):
         """Where the parts touch before anything is known: wherever they are drawn touching."""
         real = q["M"] > 1e-3 * self.M; g = np.where(real, q["G"] / np.maximum(q["M"], 1e-300), np.inf); on = g <= 1e-9 * self.size
         return np.where(on, np.where((self.was > 1e-7 * self.size) & ~np.isfinite(self.land), SMOOTH, STICK) if self.rubs else STICK, APART)
 
+    def next_door(self, q, st):
+        """Which unknowns the equations will tie together once the parts have slid on to the next faces."""
+        F, h, nd = self.F, self.h, self.ndof; busy = np.flatnonzero(((st > 0) | self.lam.any(1))[self.la[:self.ne]].any(1))
+        if self.beside is None: at = {int(v): i for i, v in enumerate(F.dof[:, 0])}; go = np.array([at.get(int(v), i) for i, v in enumerate(F.dof[:, 1])], int); back = np.arange(F.n); back[go] = np.arange(F.n); slot = np.full(F.n, -1); slot[self.s[:self.ne]] = np.arange(self.ne); self.beside = go, back, slot
+        go, back, slot = self.beside; s = self.s[busy]; m = self.m[q["m"][busy]]; S_, M_ = [], []
+        for a in (s, go[s], back[s]):
+            for b in (m, go[m], back[m]): S_.append(np.repeat(slot[a], m.shape[1])); M_.append(b.reshape(-1))
+        S_, M_ = np.concatenate(S_), np.concatenate(M_); p = np.unique(np.stack([S_, M_])[:, S_ >= 0], axis=1); d = np.concatenate([F.dof[self.s[p[0]]], F.dof[p[1]]], 1); la = nd + self.la[p[0]]; I = np.concatenate([d, d + h, la] + ([la + self.n] if self.rubs else []), 1); k = I.shape[1]; return np.repeat(I, k, 1).reshape(-1), np.tile(I, (1, k)).reshape(-1)
     def push(self, q):
         """What the contact does to the nodes."""
         lam = np.einsum("ige,iec->igc", self.ph, self.lam[self.la]); q["ln"], q["lt"] = lam[..., 0], lam[..., 1]; tr = lam[..., :1] * q["n"] + lam[..., 1:] * q["tau"]; q["tr"] = tr; f = np.einsum("ig,igk,igc->igkc", q["w"], q["N"], tr); out = np.zeros(self.ndof); d = q["dof"]
@@ -276,11 +306,12 @@ class Contact:
 
     def rows(self, q, st):
         """The equations of the contact and what they add to the stiffness: (matrix entries, what is left of the pressure equations)."""
-        F, h, nd, la = self.F, self.h, self.ndof, self.la; w, N, n, tau = q["w"], q["N"], q["n"], q["tau"]; ns, ng = w.shape; I = np.concatenate([q["dof"], q["dof"] + h], -1); two = lambda v: np.concatenate([N * v[..., :1], N * v[..., 1:]], -1)      # along a direction, per unknown of the point
+        F, h, nd = self.F, self.h, self.ndof; busy = np.flatnonzero(((st > 0) | self.lam.any(1))[self.la].any(1)); m, M = q["M"], self.M; G, S = q["G"], q.get("S")      # faces without any pressure on them add nothing
+        q = {k: q[k][busy] for k in ("w", "N", "n", "tau", "dof", "m", "free", "Np", "l", "on", "gap", "b", "tr", "ln", "lt", "D") if k in q}; la = self.la[busy]; w, N, n, tau = q["w"], q["N"], q["n"], q["tau"]; ns, ng = w.shape; I = np.concatenate([q["dof"], q["dof"] + h], -1); two = lambda v: np.concatenate([N * v[..., :1], N * v[..., 1:]], -1)      # along a direction, per unknown of the point
         Bn, Bt = two(n), two(tau); i_, j_, v_ = [], [], []; pair = np.arange(ns)[:, None] * (len(self.m) + 1) + q["m"]; key, at = np.unique(pair.reshape(-1), return_inverse=True); at = at.reshape(ns, ng); np_ = len(key); D = np.zeros((np_, 12), int); D[at.reshape(-1)] = I.reshape(-1, 12); La = np.zeros((np_, 2), int); La[at.reshape(-1)] = np.repeat(la, ng, 0)
         gather = lambda z: (lambda o: (np.add.at(o, at.reshape(-1), z.reshape(ns * ng, *z.shape[2:])), o)[1])(np.zeros((np_, *z.shape[2:])))
         def put(i, j, v): i, j = np.broadcast_arrays(i, j); i_.append(i.reshape(-1)); j_.append(j.reshape(-1)); v_.append(np.broadcast_to(v, i.shape).reshape(-1))
-        ph = self.ph; s_ = st[la]; act = st > 0; W = w[..., None] * ph
+        ph = self.ph[busy]; act = st > 0; W = w[..., None] * ph
         z = q["free"][..., None]; Nd = np.concatenate([np.zeros((ns, ng, 3)), q["Np"]], -1); l = q["l"][..., None]; g = np.where(q["on"], q["gap"], 0)[..., None]; na = np.concatenate([Nd * n[..., :1], Nd * n[..., 1:]], -1); ta = Bt; nb = (n * q["b"]).sum(-1, keepdims=True)
         de = np.where(z, (l * ta + g * na) / (l * l - g * nb), 0.0); da = na + nb * de; dn = -da / l; dt = da / l      # how the place on the other side, and the directions there, change with the movement
         tr = q["tr"]; ln, lt = q["ln"][..., None], q["lt"][..., None]; Nh = -Nd
@@ -288,34 +319,35 @@ class Contact:
         K = -(np.concatenate([N[..., None] * turn[..., None, 0, :], N[..., None] * turn[..., None, 1, :]], -2) + np.concatenate([Nh * tr[..., :1], Nh * tr[..., 1:]], -1)[..., None] * de[..., None, :]) * w[..., None, None]
         K = gather(np.where(q["on"][..., None, None], K, 0)); put(D[:, :, None], D[:, None, :], K)
         Gn = gather(np.einsum("ige,igd->iged", W, Bn)); Gt = gather(np.einsum("ige,igd->iged", W, Bt)); ln_, lt_ = nd + La, nd + self.n + La; put(D[:, None, :], ln_[:, :, None], -Gn)      # the pressure pushes on the nodes
-        put(ln_[:, :, None], D[:, None, :], -Gn * act[La][:, :, None]); m, M = q["M"], self.M; full = self.give; tiny = (1e-6 + 1e-2 * (1 - np.minimum(m / np.maximum(M, 1e-300), 1)) ** 4) * full;      # a node with only a sliver of the other side in front of it gives way a little
+        put(ln_[:, :, None], D[:, None, :], -Gn * act[La][:, :, None]); full = self.give; tiny = self.sliver(dict(M=m))
         a = np.arange(self.n); put(nd + a, nd + a, np.where(act, -tiny * m, -full * M))
-        left = np.where(act, -q["G"] - tiny * m * self.lam[:, 0], -full * M * self.lam[:, 0])
+        left = np.where(act, -G - tiny * m * self.lam[:, 0], -full * M * self.lam[:, 0])
         if self.rubs:
             put(D[:, None, :], lt_[:, :, None], -Gt); rel = np.einsum("igk,igkc->igc", N, q["D"]); Bs = Bt + (rel * n).sum(-1, keepdims=True) * dt + np.einsum("igk,igkc,igc->ig", Nh, q["D"], tau)[..., None] * de
             Gs = gather(np.einsum("ige,igd->iged", W, np.where(q["on"][..., None], Bs, 0))) ; stick = st == STICK; put(lt_[:, :, None], D[:, None, :], -Gs * stick[La][:, :, None]); put(nd + self.n + a, nd + self.n + a, np.where(stick, -tiny * m, -full * M))
-            sg = np.where(st == FORTH, 1.0, np.where(st == BACK, -1.0, 0.0)) * self.mu[self.lcond]; put(nd + self.n + a, nd + a, full * M * sg); left = np.r_[left, np.where(stick, self.rest * m - q["S"] - tiny * m * self.lam[:, 1], -full * M * (self.lam[:, 1] - sg * self.lam[:, 0]))]
+            sg = np.where(st == FORTH, 1.0, np.where(st == BACK, -1.0, 0.0)) * self.mu[self.lcond]; put(nd + self.n + a, nd + a, full * M * sg); left = np.r_[left, np.where(stick, self.rest * m - S - tiny * m * self.lam[:, 1], -full * M * (self.lam[:, 1] - sg * self.lam[:, 0]))]
         return np.concatenate(i_), np.concatenate(j_), np.concatenate(v_), left
 
     # ---- the balance
-    def carry(self, fv, load, room, bcv, guess=None):
+    def carry(self, fv, load, room, bcv, guess=None, drag=False):
         """Movement and pressures that carry this share of the loads, with this share of the tightness.
         A part that only the contact holds goes to its place in steps, each held back by a spring to where the last one ended. The springs get softer and end without any force."""
         vec, a, r = self.vec, self.a, self.r; nd = self.ndof; k = len(self.S.idx); fixed = ~self.free; goal = np.zeros(nd); goal[fixed] = bcv[fixed] * load - vec[fixed]; shove = bool(np.abs(goal).max(initial=0) > 1e-15)
-        was = None; e = np.inf; aim = False; next_ = None; seen = set(); single = False; n = 0
-        pinned = np.flatnonzero(self.pin); lone = bool(len(pinned)); pull = float(np.abs(fv * load).sum()); hold = max(4 * pull / self.safe, 1e-4 * self.stiff); low = min(1e-7 * self.stiff, max(pull / (4 * self.safe), 1e-11 * self.stiff)); base = vec.copy(), self.lam.copy(), self.state.copy(); turns = tries = 0; path = 0.0; before = left_ = 0.0; over = 0; way = None; led = False; self.idle = 0.0; most = 30 if guess is None else 12
+        first = None; was = None; e = np.inf; aim = False; next_ = None; seen = set(); single = False; n = 0
+        pin = self.drag if drag else self.pin; pinned = np.flatnonzero(pin); lone = bool(len(pinned)); pull = float(np.abs(fv * load).sum()); hold = max(4 * pull / self.safe, 1e-4 * self.stiff); low = min(1e-7 * self.stiff, max(pull / (4 * self.safe), 1e-11 * self.stiff)); base = vec.copy(), self.lam.copy(), self.state.copy(); turns = tries = 0; path = 0.0; before = left_ = 0.0; over = 0; way = None; led = False; self.idle = 0.0; most = 30 if guess is None else 12
         for it in range(600 if lone else 100):
             t = time.time(); self.stay = np.where(self.near["on"], self.near["m"], -1) if n > 7 and self.near is not None else None; q = self.look(vec, room); self.stay = None; st = self.states(q, None if was is None else (was, rest))
+            if was is not None and not single: st = self.wait(q, st, was); self.calm(st, q)
             if it == 0 and not self.lam.any(): st = self.first(q)
             elif it == 0: st = np.where((st == STICK) & ((self.state == FORTH) | (self.state == BACK)), self.state, st)      # what was sliding goes on sliding, for a start
             if it == 0 and guess is not None: st = guess
             if it == 0: aim = not st.any() and not lone
             if next_ is not None: st = next_; next_ = None
             if was is not None and (st == was).all() and (self.rest == rest).all():
-                left_ = hold * float(np.abs(self.pin[pinned] * (vec - base[0])[pinned]).sum()) if lone else 0.0
+                left_ = hold * float(np.abs(pin[pinned] * (vec - base[0])[pinned]).sum()) if lone else 0.0
                 scale = max(pull, float(np.abs(self.push(q)).sum()))
                 if e < 1e-7 and left_ <= 1e-9 * scale: self.state = st; self.rounds += it; return True
-                if lone and not over: go_ = (self.pin * (vec - base[0]))[pinned]; led = way is not None and float(go_ @ way) > .7 * float(np.linalg.norm(go_) * np.linalg.norm(way)); way = go_      # does something still push it on the same way as before?
+                if lone and not over: go_ = (pin * (vec - base[0]))[pinned]; led = way is not None and float(go_ @ way) > .7 * float(np.linalg.norm(go_) * np.linalg.norm(way)); way = go_      # does something still push it on the same way as before?
                 over = over + 1 if lone and turns and (over or .1 * before < left_) and left_ <= (1e-3 if (single or turns > 12) and not led else 1e-5) * scale else 0      # what may roll or turn freely doesn't settle any better
                 if over and (np.abs(step).max(initial=0) <= 1e-3 * max(np.abs(vec - base[0]).max(), 1e-30) or over > 9): self.idle = left_ / max(scale, 1e-300); self.state = st; self.rounds += it; return True
                 if lone and not over:      # at rest against its springs, so on from here with softer ones
@@ -334,14 +366,14 @@ class Contact:
             if self.fixed is None or (self.bulk or self.warm) and np.abs(vec - self.fixed).max() > (1e-9 if lone else 1e-3) * self.size: a.AssembleLinearization(self.gf.vec); self.grips(a.mat, np.zeros(nd)); self.fixed = vec.copy()      # a little further on, the stiffness is still good enough
             noise = self.grain * float(np.abs(vec).max()); res = self.res.FV().NumPy() - fv * load; self.grips(None, res, load); res -= self.push(q); i, j, v, left = self.rows(q, st)
             if lone and was_ is st_ and left_ <= 1e-9 * (scale := max(pull, float(np.abs(self.push(q)).sum()))) and np.abs(res[self.S.idx]).max() <= max(1e-9 * scale, noise) and (np.abs(left[:self.n]) <= 1e-7 * self.M * self.give * max(self.lam[:, 0].max(), 0)).all(): self.state = st; self.rounds += it; return True      # in balance: what is left is rounding
-            if lone: i, j, v = np.r_[i, pinned], np.r_[j, pinned], np.r_[v, hold * self.pin[pinned]]; res[pinned] += hold * self.pin[pinned] * (vec - base[0])[pinned]
-            A = self.sum.add(a.mat, 2 * self.n if self.rubs else self.n, i, j, v)
-            if A.changed: self.K.pos = self.K.used = None; self.K.perm = None; A.changed = False
+            if lone: i, j, v = np.r_[i, pinned], np.r_[j, pinned], np.r_[v, hold * pin[pinned]]; res[pinned] += hold * pin[pinned] * (vec - base[0])[pinned]
+            A = self.sum.add(a.mat, 2 * self.n if self.rubs else self.n, i, j, v, lambda: self.next_door(q, st))
+            if A.changed: self.K.also = ~A.old; self.K.pos = self.K.used = None; self.K.perm = None; A.changed = False
             rhs = np.r_[res, left]
             if shove: rhs += A.times(np.r_[goal, np.zeros(len(left))])      # what is pushed along by hand takes the rest with it
             nil = max(1e-10 * max(pull, float(np.abs(self.push(q)).sum())), noise); self.K.still = lambda x: np.r_[np.full(k, nil + self.grain * float(np.abs(x[:k]).max())), np.tile(1e-12 * self.size * self.M, 2 if self.rubs else 1)]; r.tick("contact", t); t = time.time(); d = self.K.solve(A, rhs); r.tick("linear solve", t)
             step = goal.copy() if shove else np.zeros(nd); step[self.S.idx] -= d[:k]; dl = d[k:]
-            if lone and (late or not np.isfinite(d).all() or np.abs(vec + step - base[0]).max(initial=0) > .25 * self.size or self.stride(q, vec + step - base[0]) > 1):      # too far in one go, or no rest: back to where it was, with stiffer springs
+            if lone and (late or not np.isfinite(d).all() or np.abs(vec + step - base[0]).max(initial=0) > .25 * self.size or self.stride(q, vec + step - base[0]) > 1 or self.folds(step)):      # too far in one go, or no rest: back to where it was, with stiffer springs
                 tries += 1
                 if tries > 12: return False
                 if shove and it == 0 and np.isfinite(d).all() and self.stride(q, goal) > 1: self.long = True; raise FloatingPointError
@@ -354,6 +386,8 @@ class Contact:
                 if self.stride(q, step * go) > 1: self.long = True; raise FloatingPointError      # so far that something might be jumped over
                 if aim and hit: next_ = np.where(when <= 1.05 * soon, SMOOTH if self.rubs else STICK, APART); vec += step * go; goal -= goal * go; shove = bool(np.abs(goal).max(initial=0) > 1e-15); was = None; continue
             if it and np.abs(step).max(initial=0) > .5 * self.size: raise FloatingPointError
+            if first is None: first = np.abs(step).max(initial=0)
+            elif self.near_by and not lone and np.abs(step).max(initial=0) > first + .01 * self.safe: self.long = True; raise FloatingPointError      # swinging about, it could end up on the other side of something
             if single and n > (10 if lone else 25) or over > 2: step *= .5; dl = .5 * dl      # still no rest: go only half the way
             vec += step; goal[:] = 0; shove = False; n += 1; self.lam[:, 0] -= dl[:self.n]
             if self.rubs: self.lam[:, 1] -= dl[self.n:]
@@ -361,6 +395,8 @@ class Contact:
             e = np.abs(step).max(initial=0) / max(np.abs(vec).max(), 1e-30)
         return False
 
+    def folds(self, step):      # would this step turn any of it inside out?
+        self.vec += step; out = self.r.folds(); self.vec -= step; return out
     def flatten(self, *a):
         """Corners that turn out to lie flat hand their load to the faces beside them, unless they would sink in without a force of their own."""
         lie = self.sharp & (self.tilt < .004)
@@ -384,14 +420,19 @@ class Contact:
             vec[:] = 0; self.lam[:] = 0; self.state[:] = 0; self.old[:] = 0; self.slid[:] = 0; self.near = None; self.was = self.room(0.0); n = max(int(self.r.job.get("steps") or 0), 4 if self.rubs else 2 if self.bulk else 1); tight = self.rubs and any(o if not isinstance(o, list) else True for o in self.off)
             path = ([(0.0, (i + 1) / n) for i in range(n)] if tight else []) + [((i + 1) / n, 1.0 if tight else (i + 1) / n) for i in range(n)]; self.trend = None
             if self.rubs and not self.pin.any() and (self.was > 1e-6 * self.size).any(): path = [(path[0][0] * .08, path[0][1] * .08)] + path      # a short first step shows which way everything goes
-        at = (0.0, 0.0); todo = path[::-1]; cuts = 0
+        at = (0.0, 0.0); todo = path[::-1]; cuts = 0; whole = max(np.abs(np.diff(np.array([at] + path), axis=0)).max(1).min(), 1e-9)
         if self.warm: self.fixed = None      # another temperature, another stiffness
         while todo:
             go = todo[-1]; keep = vec.copy(), self.lam.copy(), self.state.copy(); self.steps += 1
             what = (self.fv0 + go[0] * (fv - self.fv0), 1.0, 1.0, self.bc0 + go[0] * (bcv - self.bc0)) if start else (fv, go[0], go[1], bcv)
-            way = np.array(go) - at; self.landing(way, start)
+            way = np.array(go) - at; self.landing(way, start); self.near_by = bool(start or at != (0.0, 0.0))
             try: ok = self.carry(*what)
             except (FloatingPointError, EngineError): ok = False
+            if not ok and not self.pin.any() and np.abs(way).max() < .13 * whole:      # it doesn't get any easier with smaller steps, so something snaps, like a hook that goes in. Follow it on its way, held back by a drag that fades
+                vec[:], self.lam[:], self.state[:] = keep; self.fixed = None; self.long = False
+                try: ok = self.carry(*what, drag=True)
+                except (FloatingPointError, EngineError): ok = False
+            if ok and self.r.folds(): ok = False
             if ok and len(todo) == 1: self.flatten(*what)
             if ok:
                 if self.rubs:
@@ -421,6 +462,7 @@ class Contact:
         if self.gone and self.away is not None:
             j = self.away[self.la].any(1); touch = set(self.F.dof[np.r_[self.s[j], self.near["by"][j].reshape(-1)], :2].reshape(-1).tolist())
             if any(not touch & set(I.tolist()) for I, _ in self.adrift): raise EngineError("contact", "A part comes loose: it no longer touches the others, and nothing else holds it.")
+        if self.sharp.any() and self.near_by: raise EngineError("contact", "The parts find no rest where they touch. Two sharp corners may have caught on each other: a small rounding on one of them helps. Or a load is too large for the way a part is held.")
         raise EngineError("contact", "The parts find no rest where they touch. A part may slide away, or a load is too large for the way it is held.")
     def finish(self, fv): self.lam[self.state == APART] = 0; self.q = q = self.look(self.vec, 1.0); self.force = self.push(q); self.finish_(fv + self.force)
 
@@ -431,7 +473,7 @@ class Contact:
     # ---- what comes out
     def report(self):
         """For every contact: the force passed on, the pressure, how much of it touches, and the pressure along the edge."""
-        q = self.q; F = self.F; la = self.la; ne, nl = self.ne, self.nl; out = []; U = q["U"][..., :3, :]; g = q["w"][..., None] * q["tr"] * np.where(self.rank[self.s] > 0, 1, -1)[:, None, None]; M = np.maximum(q["M"], 1e-300); gap = np.where(q["M"] > 1e-3 * self.M, q["G"] / M, np.nan); tight = self.J0 * GW
+        q = self.q; F = self.F; la = self.la; ne, nl = self.ne, self.nl; out = []; U = q["U"][..., :3, :]; g = q["w"][..., None] * q["tr"] * np.where(self.rank[self.s][:, None] > self.rank[self.m[q["m"]]], 1, -1)[..., None]; M = np.maximum(q["M"], 1e-300); gap = np.where(q["M"] > 1e-3 * self.M, q["G"] / M, np.nan); tight = self.J0 * GW
         e = slice(0, ne); J = np.einsum("igk,ikc->igc", self.Ds[e], F.X[self.s[e]] + U[e, 0]); st = np.hypot(J[..., 0], J[..., 1]) / self.J0[e]; wide = np.zeros(self.n); np.add.at(wide, la[e], np.einsum("ig,ig,ige->ie", self.w[e], st, self.ph[e])); wide = np.where(np.arange(self.n) < nl, wide / np.maximum(self.M, 1e-300), 1)      # how much the surface has stretched, which thins the pressure out
         p, t = self.lam[:, 0] / wide, self.lam[:, 1] / wide; ends = np.stack([F.dof[self.s, e] for e in (0, 1)], 1); u = np.stack([self.vec[ends], self.vec[ends + self.h]], -1); n = np.stack([q["n"][:, 0], q["n"][:, -1]], 1); r_ = lambda a, d=6: [float(f"{v:.{d}g}") for v in np.asarray(a).reshape(-1)]
         spots = self.patches()
@@ -439,8 +481,8 @@ class Contact:
             i = np.flatnonzero(F.cond[self.s] == k); l = np.unique(la[i]); f = g[i].sum((0, 1)) if len(i) else np.zeros(2); o = dict(id=c["id"]); out.append(o)
             if not len(i): o["alone"] = True; continue
             if self.idle > 1e-6: o["idle"] = self.idle      # what is left over because nothing stops a part from rolling or turning
-            z = i[i < ne]; co = i[i >= ne]; ln = l[l < nl]; j = ln[int(p[ln].argmax())]; share = np.maximum(q["ln"][z], 0) > 0; st = self.state[ln]; C = g[co].sum(1); on = np.hypot(*C.T) > 1e-6 * max(np.hypot(*f), 1e-300) if len(co) else []
-            o.update(F=[float(v) for v in f], force=float(np.hypot(*f)), squeeze=float((q["w"][i] * q["ln"][i]).sum()), rub=float((q["w"][i] * np.abs(q["lt"][i])).sum()), pmax=float(max(p[j], 0)), at=(self.xl[j] / MM).tolist(), length=float((tight[z] * share).sum() / MM), full=float(tight[z].sum() / MM), stick=int(((st == STICK) | (st == SMOOTH)).sum()), slide=int(((st == FORTH) | (st == BACK)).sum()), slip=float(self.slid[l].max()) / MM, gap=float(np.nanmax(gap[ln]) / MM) if np.isfinite(gap[ln]).any() else None, rubs=bool(self.mu[k] > 0),
+            z = i[i < ne]; z = z[(self.rank[self.s[z]] > 0) | (self.lam[la[z], 0] > 0).any(1)]; main = z[self.rank[self.s[z]] > 0]; co = i[i >= ne]; ln = l[l < nl]; j = ln[int(p[ln].argmax())]; share = np.maximum(q["ln"][z], 0) > 0; st = self.state[ln]; C = g[co].sum(1); on = np.hypot(*C.T) > 1e-6 * max(np.hypot(*f), 1e-300) if len(co) else []
+            o.update(F=[float(v) for v in f], force=float(np.hypot(*f)), squeeze=float((q["w"][i] * q["ln"][i]).sum()), rub=float((q["w"][i] * np.abs(q["lt"][i])).sum()), pmax=float(max(p[j], 0)), at=(self.xl[j] / MM).tolist(), length=float((tight[z] * share).sum() / MM), full=float(tight[main].sum() / MM), stick=int(((st == STICK) | (st == SMOOTH)).sum()), slide=int(((st == FORTH) | (st == BACK)).sum()), slip=float(self.slid[l].max()) / MM, gap=float(np.nanmax(gap[ln]) / MM) if np.isfinite(gap[ln]).any() else None, rubs=bool(self.mu[k] > 0),
                      corners=self.gather([((self.xl[la[y, 0]] / MM).tolist(), C[x]) for x, y in enumerate(co) if on[x]]))
             few = [len(j) for k_, j, w, open_ in spots if k_ == k and open_ and w > .02 * o["squeeze"]]; o["across"] = min(few) if few else None      # elements across the narrowest patch that matters
             o["sunk"] = float(max(self.deep(q)[0][z].max(initial=0), (self.deep(q)[1] * F.len[self.s[ne:]])[co - ne].max(initial=0)) / MM); o["line"] = dict(x=r_(F.X[self.s[z], :2] / MM, 8), u=r_(u[z] / MM), n=r_(n[z], 4), p=r_(p[la[z]]), t=r_(t[la[z]]), g=r_(np.nan_to_num(gap[la[z]], nan=1e9) / MM))

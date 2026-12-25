@@ -102,6 +102,7 @@ class DirectSolver:
     no result leaves this class without its residual having been verified."""
     last = None      # whose equations the compiled solver holds now
     still = None      # for a solution, what is small enough to be nothing in each equation: near the end of a search only rounding is left of the right-hand side
+    also = None      # stored values that will soon count, though they are zero now
     last_ones = slice(0, 0)      # unknowns with next to nothing on the diagonal, better left for the end
     def __init__(self, idx, xy): self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.used, self.slow = idx, xy, None, 0.0, 0, None, None, None, FAST is None; self.missed = 3 * self.slow
 
@@ -114,6 +115,7 @@ class DirectSolver:
         if FAST.mirror(m, ptr, j, twin) < 0: return False      # needs a symmetric pattern
         nz = v[pos] != 0; keep = nz | nz[twin] | (i == j)
         if self.used is not None and len(self.used) == len(keep): keep |= self.used      # a mesh that moves fills in what was zero by chance: what counted once keeps counting
+        if self.also is not None: keep |= self.also[pos]
         self.used = keep; self.pos, self.gone = pos[keep], pos[~keep]; i, j = i[keep], j[keep]
         late = np.ones(m, np.uint8); d = i == j; late[i[d & (v[self.pos] != 0)]] = 0; late[self.last_ones] = 1; xy = self.xy[self.idx].astype(float)
         return FAST.pattern(m, count(i), j, xy[:, 0].copy(), xy[:, 1].copy(), late) >= 0
@@ -219,7 +221,16 @@ def build_mesh(job, scale=1.0):
         if job["physics"].get("static"):
             import charges as ch; metal = ch.metals(job); of = lambda k: job["domains"][k - 1]; sp["sharp"] = ch.sharp(job, metal); sharp = [*sharp, *mg.corners(job, job["mesh"]["h"], lambda k: bool(k) and of(k)["mat"]["kind"] == "solid"), *mg.corners(job, job["mesh"]["h"], lambda k: bool(k) and of(k)["id"] in metal), *ch.rims(job, sp["sharp"])]
         for p, g in sharp: fine.RestrictH(p[0] * MM, p[1] * MM, 0, max(g, sp["R1"] / 2000) * MM * scale)
-    m = geo.GenerateMesh(mp=fine, maxh=big, grading=job["mesh"].get("grading", 0.3)); m.SetGeometry(geo)
+    g = job["mesh"].get("grading", 0.3)
+    def worst(m): x = np.array(m.Coordinates()); t = x[m.Elements2D().NumPy()["nodes"][:, :3].astype(np.intp) - 1]; e = t - np.roll(t, 1, 1); return float((np.abs(e[:, 0, 0] * e[:, 1, 1] - e[:, 0, 1] * e[:, 1, 0]) / (e ** 2).sum((1, 2))).min()) * 2 * math.sqrt(3)      # 1 for triangles with equal sides, 0 for flat ones
+    best = -1.0
+    for way in (dict(grading=g), dict(grading=.83 * g), dict(grading=.67 * g), dict(grading=1.5 * g), dict(grading=.67 * g, delaunay2d=True)):      # next to an edge a thousand times shorter than the others the usual way sometimes gives up, or leaves triangles as flat as a sheet. More gradual ones then do better
+        try: m_ = geo.GenerateMesh(mp=fine, maxh=big, **way)
+        except Exception: continue      # Netgen has no kind of its own for this
+        if (q := worst(m_)) > best: m, best = m_, q
+        if best > .05: break
+    if best < 0: raise EngineError("mesh", "The drawing can't be divided into triangles. Look for edges far shorter than the ones next to them, or for places where edges all but touch.")
+    m.SetGeometry(geo)
     mesh = Mesh(m); mesh.Curve(2); mesh._geo = geo; mesh._space = sp
     return mesh
 
@@ -924,6 +935,8 @@ class Run:
     def driver(self, a, gf, free, S, held, big, warmE, dims=2, line=False):
         """Finds the shape in which a structure carries its loads, in steps where movements are large. S holds the unknowns that take part."""
         vec = gf.vec.FV().NumPy(); res = gf.vec.CreateVector(); num = self.clock.value if self.clock else float; self.big, self.floating, self.stiff, self.sfree = big, False, None, free
+        if big and dims == 2: J = Det(Id(2) + Grad(gf)); at = self.mesh.MapToAllElements(IntegrationRule([(1 / 6, 1 / 6), (2 / 3, 1 / 6), (1 / 6, 2 / 3)], [1 / 6] * 3), VOL)
+        self.folds = (lambda: bool((np.array(J(at)) <= 0).any())) if big and dims == 2 else lambda: False      # is any of it turned inside out? The equations have such answers too, but nothing real looks like that
         def grips(m, r, tgt=1.0):
             for _, _, _, n_, s_, K, g_ in self.held:
                 r[n_] += K * (s_ @ vec[n_] - num(g_) * tgt) * s_
@@ -943,7 +956,7 @@ class Run:
             back = left(-1.0); vec[S.idx] = base; z = np.roots([(one - back) / 2 + c, (one + back) / 2 - c, -c, c]); z = z.real[(abs(z.imag) < 1e-9 * abs(z)) & (z.real > 0)]; return float(min(z.min(), 4.0)) if len(z) else 1.0
         def settle(fv, start=0.0):
             """The shape that carries these loads. start: how much of them the present shape already carries."""
-            hist = []; lv = 0.0; st = 1.0 if not big or start or line else 0.5; good = vec.copy(); bcv = held(); keep = self.clock and not big and not warmE and self.stiff is not None and DirectSolver.last is S
+            hist = []; lv = 0.0; fold = False; st = 1.0 if not big or start or line else 0.5; good = vec.copy(); bcv = held(); keep = self.clock and not big and not warmE and self.stiff is not None and DirectSolver.last is S
             while lv < 1:
                 tgt = min(1, lv + st); vec[~free] = bcv[~free] * (tgt if big and not start else 1)
                 try:
@@ -957,12 +970,14 @@ class Run:
                         if not np.isfinite(e): raise FloatingPointError
                         if not big or e < (1e-6 if line and k == 1 else 1e-9): break
                     else: raise FloatingPointError
+                    if fold := self.folds(): raise FloatingPointError
                     lv = tgt; good = vec.copy(); st *= 1.5
                 except (FloatingPointError, EngineError):
                     if not big: raise
                     vec[:] = good
                     if start: return settle(fv)      # too far from the last moment: from nothing again
                     st *= 0.4
+                    if st < 0.01 and fold: raise EngineError("buckled", f"At {100*lv:.0f}% of the load some of the material gets squeezed to nothing. The load is far too large for it, or it all passes through one point.")
                     if st < 0.01: raise EngineError("buckled", f"The structure became unstable at {100*lv:.0f}% of the load. It has probably buckled.")
         return grips, finish, settle
 
@@ -1348,7 +1363,7 @@ class Run:
                 out["heat"]["carriedOut"] = float(c)
         if self.on["structure"] and not self.beam:
             h = self.V.ndof // 2; nv = self.own.nv; at_ = (0, h, self.V.ndof) if self.plate else (0, h); ap = [float(self.loadvec[a:a + nv].sum()) for a in at_]; re = [float(self.reaction[a:a + nv][~self.sfree[a:a + nv]].sum()) for a in at_]; soft = self.pushback([e for e, (kind, _) in self.yields.items() if kind == "roller" or not self.plate]); re[0] += float(soft[0]); re[1] += float(soft[1])
-            out["force"] = {"applied": ap, "reaction": [r_ + sum(q[k] for q in self.grip.values()) for k, r_ in enumerate(re)]}
+            out["force"] = {"applied": ap, "reaction": [r_ + sum(q[k] for q in self.grip.values()) for k, r_ in enumerate(re)], "size": float(sum(np.abs(np.where(self.sfree[a:a + nv], 0, self.reaction[a:a + nv])).sum() for a in at_))}      # size: all that supports push and pull, also where it cancels
             if self.grip: out["points"] = self.grip
             if self.plate: out["force"]["bed"] = self.P2.bedding()
         if self.on["axial"]: out["through"] = self.channels()
