@@ -19,8 +19,8 @@ class Native:
         return -1 if self.L.order(n, ptr, ind, x, y, late, perm.ctypes.data) < 0 else self.L.analyse(n, ptr, ind, perm.ctypes.data)
     def solve(self, v, b, x):
         self.v = v; pv, pb, px = (a.ctypes.data for a in (v, b, x)); self.calls += 1      # v, b and x must outlive the call
-        if self.L.factor(pv) < 0 or self.L.solve(pv, pb, px, 1e-13, 30) < 0: self.failed += 1; return -1
-        self.L.unscale(px); return self.L.info(2)
+        if self.L.factor(pv) < 0: self.failed += 1; return -1
+        k = self.L.solve(pv, pb, px, 1e-13, 30); self.L.unscale(px); self.failed += k < 0; return -1 if k < 0 else self.L.info(2)
     def again(self, b, x):
         pb, px = b.ctypes.data, x.ctypes.data; self.calls += 1
         if self.L.solve(self.v.ctypes.data, pb, px, 1e-10, 30) < 0: self.failed += 1; return -1

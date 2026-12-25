@@ -69,8 +69,9 @@ class Plate:
         # ---- the equations
         (u, w, t_), (v, s, e_) = X.TnT(); g = grad(w); e0 = sym(Grad(u)) + (.5 * OuterProduct(g, g) if big else 0 * I2); N = h * (C(e0) - beta * r.dT * I2); m = h ** 3 / 12 * (C(sym(Grad(t_))) + beta * warp / h * I2); Ih = lambda q: Interpolate(q, S_); a, shear = BilinearForm(X), BilinearForm(X)
         a += (InnerProduct(N, Grad(v)) + (InnerProduct(N * g, grad(s)) if big else 0) + InnerProduct(m, Grad(e_))).Compile() * dx(definedon=D); ease = 1 / (1 + 1e-4 * (specialcf.mesh_size / h) ** 2); shear += ease * KS * mu * h * InnerProduct(Ih(g - t_), Ih(grad(s) - e_)) * dx(definedon=D); n = specialcf.normal(2)
-        for e in pen: a += (1e4 * r.maxprop("E") / specialcf.mesh_size * (u * n) * (v * n) * he + 1e4 * stiff / specialcf.mesh_size * (t_ * n) * (e_ * n)) * ds(definedon=r.bnd([e]))
-        for b in r.bcs("spring"): a += r.expr(b["k"]) * (InnerProduct(u, v) + w * s) * he * ds(definedon=r.bnd(b["edges"]))
+        r.yields = {}
+        for e in pen: k_ = 1e4 * r.maxprop("E") / specialcf.mesh_size; a += (k_ * (u * n) * (v * n) * he + 1e4 * stiff / specialcf.mesh_size * (t_ * n) * (e_ * n)) * ds(definedon=r.bnd([e])); r.yields[e] = ("roller", lambda d, k_=k_: k_ * (d * n) * n)
+        for b in r.bcs("spring"): k_ = r.expr(b["k"]); a += k_ * (InnerProduct(u, v) + w * s) * he * ds(definedon=r.bnd(b["edges"])); r.yields.update({e: ("spring", lambda d, k_=k_: k_ * d) for e in b["edges"]})
         for b in job.get("beds", []): a += r.expr(b["k"]) * w * s * dx(definedon=r.mats(b["regions"]))
         # ---- the loads
         grav = [*job.get("gravity", (0, 0)), 0.0][:3] if job["physics"].get("weight") else [0.0] * 3; cargo = self.cargo = mesh.MaterialCF({d: r.expr(q["m"]) / self.area(q["regions"]) for q in job.get("cargo", []) for d in q["regions"]}, default=0); mass = self.mass = r.prop("rho") * h + cargo
@@ -137,7 +138,7 @@ class Plate:
 
     def push(self, B):
         """The force with which the supports of these edges push the plate out of the page."""
-        r = self.r; W = self.X.components[1]; sel = np.array(list(W.GetDofs(B)), bool)[:r.mesh.nv]; o = self.at["w"].start; return float(r.reaction[o:o + r.mesh.nv][sel].sum())
+        r = self.r; W = self.X.components[1]; sel = np.array(list(W.GetDofs(B)), bool)[:r.mesh.nv]; o = self.at["w"].start; return float(r.reaction[o:o + r.mesh.nv][sel].sum()) - sum(float(Integrate(r.expr(b["k"]) * r.G["w"] * r.we * ds(definedon=B * r.bnd(b["edges"])), r.mesh)) for b in r.bcs("spring"))
 
     def bedding(self):      # what soft supports carry
         r = self.r; g, w = r.G["d"], r.G["w"]; o = [0.0, 0.0, 0.0]

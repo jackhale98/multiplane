@@ -322,6 +322,7 @@ def story(r):
         if r.beam: r.solve_structure(); return
         q = r.solid
         if solid: solid.show(i); return
+        if r.contact: r.contact.recall(held[i][0]); r.loadvec = f = held[i][1]; r.contact.finish(f); return
         if follow: q["vec"][:] = slow[1][i]; r.loadvec = f = slow[2][i]; q["finish"](f); return
         f = q["loads"](); r.loadvec = f; q["settle"](f, 1.0 if q["big"] and shape.at is not None and abs(shape.at - i) == 1 else 0.0); q["finish"](f); shape.at = i
     shape.at = None
@@ -329,12 +330,15 @@ def story(r):
         m["vec"][:] = m["X"][i] if X is None else X; m["level"]()
         if m["hot"] or first: m["mass"].Assemble()
         v = r._gX.vec.CreateVector(); v.FV().NumPy()[:] = m["rate"][i]; r.rate = (m["mass"].mat * v).Evaluate().FV().NumPy().copy()
-        if "T" in r.G: gain.vec.data = v
-    solid = slow = None; follow = False
+        if "T" in r.G:
+            gain.vec.data = v
+            if r.twin: r.twin.bring(r.G["T"])      # parts that touch have a mesh of their own, which needs the temperature of this moment too
+    solid = slow = held = None; follow = False; touch = [None] * len(times)
     if on["structure"] and not r.beam:
         c.set(0); (m or mg or es) and pieces(0); r.solve_structure(); import moving as mv; follow = mv.wanted(r) and not hasattr(mg, "track")
         def before(i): c.set(times[i]); m and flows(i, True, None)
         if c.inertia: solid = moving(); times = c.times = list(solid.t)
+        elif r.contact: import contact; held = contact.slowly(r, times, before)
         elif follow: slow = mv.slowly(r, times, before); times = c.times = times[:len(slow[0])]
         n = len(times)
         if follow and n < 2: raise EngineError("snap", "The gap closes at the very start, so there is nothing to follow. Raise the load more slowly, or solve a shorter time.")
@@ -354,6 +358,7 @@ def story(r):
             s = series[q["id"]]; s["v"][i] = q.get("value"); s["at"][i] = q.get("at")
             if "error" in q: s["error"] = q["error"]
         books[i] = r.balance()
+        if r.contact: touch[i] = r.contact.report()
         with r.bent(): pulls[i] = [[float(q) for q in mg.pull(g)] for g in free]; drags[i] = [[float(q) for q in es.pull(g)] for g in loose]; wired[i] = [[e.get("U"), e.get("Q")] for e in es.electrodes()[0]] if es else None; r.tick("measure", t)
     peak = int(np.nanargmax([np.nanmax(q) for q in kept["svm"]])) if "svm" in kept else last
     if n > 1: show(peak)
@@ -361,6 +366,7 @@ def story(r):
     with r.bent():
         if mg: r.meta["magnetic"] = mg.report() | {"pulls": pulls}
         if es: r.meta["static"] = es.report() | {"pulls": drags, "wired": wired}
+    if r.contact: r.meta["contact"] = touch[last]; r.meta["contacts"] = touch
     dofs = r.meta.get("dofs", 0) + r.meta.get("dofsS", 0) + r.meta.get("dofsM", 0) + r.meta.get("dofsE", 0)
     r.meta.update(probes=[{"id": k, **({"value": s["v"][last], "at": s["at"][last]} if s["v"][last] is not None else {"error": s.get("error", "This has no value here.")})} for k, s in series.items()], series=series, err=r.err, adapt=[{"dofs": dofs, "err": dict(r.err)}], elements=int((r.elreg > -2).sum()), quality={"min": float(ql.min()), "mean": float(ql.mean())}, hotspots=spots, balance=books[last], ranges=span, warn=r.warn)
     r.meta["clock"] = dict(times=[float(q) for q in times], end=c.end, stops=c.stops, peak=peak, runs=c.info, balances=books, tol=c.tol); r.tick("post", t); r.meta["time"] = {k: round(v, 3) for k, v in r.time.items()}; r.meta["seconds"] = round(time.time() - r.t0, 3)

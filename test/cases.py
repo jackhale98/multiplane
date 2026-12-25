@@ -94,8 +94,12 @@ def howland(l):                     # Heywood's fit, gross-section factor
 _L = lambda a, b, p, E, nu: p * a / E * ((1 - nu ** 2) * (a * a + b * b) / (b * b - a * a) + nu * (1 + nu)) * 1e3
 def _joule():
     c = .08 ** 2 / 8 * 5.8e7 / 400; a = .0039; return (-1 + math.sqrt(1 + 2 * a * c)) / a
+def wedge(on, big=False):      # a load on a wedge with a face at 45 degrees: what the supports hold follows from the balance alone
+    return job(poly([[0, 0], [40, 0], [40, 40]], ["bo", "ri", "sl"]), [("r1", mat())], [dict(kind="force", edges=["ri"], Fx=0, Fy=-1000.0)] + on, [P("slant", "edge", "Ry", agg="total", edges=["sl"]), P("side", "edge", "Rx", agg="total", edges=["ri"]), P("base", "edge", "Ry", agg="total", edges=["bo"])], "strain", 10.0, 5, dict(structure=True, largeDeflection=big))
 CHECKS = {   # name -> (builder, [(label, fn(probe values), reference, tolerance)])
  "plate with hole (Heywood)": (plate_hole, [("stress concentration", lambda v: v["kt"] / 1e6, howland(.2), .01), ("reaction N", lambda v: v["R"], -50.0, 1e-6)]),
+ **{f"what slanted rollers hold{', large movements' if big else ''}": (lambda big=big: wedge([dict(kind="roller", edges=["sl"]), dict(kind="roller", edges=["ri"])], big), [("slanted roller N", lambda v: v["slant"], 1000, 1e-6), ("side roller N", lambda v: v["side"], 1000, 1e-6)]) for big in (False, True)},
+ "what a spring holds": (lambda: wedge([dict(kind="spring", edges=["bo"], k=1e9)]), [("spring N", lambda v: v["base"], 1000, 1e-6)]),
  "thick cylinder, plane strain (Lame)": (lame, [("hoop stress MPa", lambda v: v["hoop"] / 1e6, 10 * 12500 / 7500, .005), ("radial growth mm", lambda v: v["u"] * 1e3, _L(.05, .1, 10e6, 200e9, .3), .002)]),
  "thick cylinder, axisymmetric (Lame)": (lambda: lame("axi"), [("hoop stress MPa", lambda v: v["hoop"] / 1e6, 10 * 12500 / 7500, .005), ("radial growth mm", lambda v: v["u"] * 1e3, _L(.05, .1, 10e6, 200e9, .3), .002)]),
  "natural convection Ra=1e5 (de Vahl Davis)": (cavity, [("Nusselt number", lambda v: v["Nu"], 4.519, .01), ("heat balance", lambda v: v["Nu"] / -v["Nu2"], 1.0, .001)]),

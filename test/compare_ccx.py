@@ -1,4 +1,5 @@
-"""Solve the same model with NGSolve and native CalculiX (ccx) and compare every node."""
+"""Solve the same model with NGSolve and native CalculiX (ccx) and compare every node.
+python test/compare_ccx.py [touch [first] [last]]      touch: random parts pressed on each other, from test/lumps.py"""
 import sys, os, subprocess, tempfile; sys.path[:0] = [os.path.join(os.path.dirname(__file__), "..", "py"), os.path.dirname(__file__)]
 import numpy as np, engine, cases, fast
 def frd(path):
@@ -13,7 +14,7 @@ def frd(path):
             (nodes if cur == "N" else out[cur])[n] = v
     return nodes, out
 def deck(m, d):
-    open(d + "/m.inp", "w").write(m["ccx"]); p = subprocess.run(["ccx", "-i", "m"], cwd=d, capture_output=True, text=True, timeout=90)
+    open(d + "/m.inp", "w").write(m["ccx"]); p = subprocess.run(["ccx", "-i", "m"], cwd=d, capture_output=True, text=True, timeout=400)
     if "*ERROR" in p.stdout or not os.path.exists(d + "/m.frd"): raise RuntimeError(p.stdout[-1500:])
     return frd(d + "/m.frd")
 def compare(mode, fine, thick):
@@ -54,6 +55,24 @@ def nodes(r, N, F, away):
 # CalculiX turns plane-stress triangles into 3D wedges. A thick wedge is held through its depth at clamps and
 # joints, which is not plane stress, so the like-for-like comparison uses a 0.25 mm slice. Its nodal stresses are also
 # coarser, so the peak is judged on the refined mesh, where two correct codes have to meet.
+def touch(seed):
+    """Parts that touch share a place on both sides, so nodes are matched triangle by triangle through the exported deck."""
+    import lumps
+    j = lumps.rounded(seed); j["ccx"] = True; o = engine.solve(j); m, A = o["meta"], o["run"].arr; el = {}; on = False
+    with tempfile.TemporaryDirectory() as d: N, F = deck(m, d)
+    for l in m["ccx"].split("\n"):
+        if l.startswith("*"): on = l.startswith("*ELEMENT")
+        elif on: q = [int(v) for v in l.split(",")]; el[q[0]] = q[1:]
+    a, b, sa, sb = [], [], [], []
+    for e, ns in el.items():
+        P = np.stack([A["x"][(e - 1) * 6:e * 6], A["y"][(e - 1) * 6:e * 6]], 1)
+        for n in ns: k = (e - 1) * 6 + int(((P - N[n][:2]) ** 2).sum(1).argmin()); s = F["STRESS"][n]; a.append([A["ux"][k] * 1e3, A["uy"][k] * 1e3]); b.append(F["DISP"][n][:2]); sa.append(A["svm"][k] / 1e6); sb.append(np.sqrt(.5 * ((s[0] - s[1]) ** 2 + (s[1] - s[2]) ** 2 + (s[2] - s[0]) ** 2) + 3 * (s[3] ** 2 + s[4] ** 2 + s[5] ** 2)))
+    # a part that hangs free without touching has no stress at all: below a thousandth of an MPa there is nothing to compare
+    a, b, sa, sb = map(np.array, (a, b, sa, sb)); e = np.abs(a - b).max(1) / np.abs(b).max(); return len(N), float(np.sqrt((e ** 2).mean())), float(e.max()), float(np.sqrt(((sa - sb) ** 2).mean()) / max(sb.max(), 1e-3)), j["contacts"][0]["mu"], j["physics"]["largeDeflection"]
+def pressed(seed):
+    try: return seed, touch(seed)
+    except subprocess.TimeoutExpired: return seed, "CalculiX took too long"
+    except Exception as e: return seed, ("CalculiX: " if isinstance(e, RuntimeError) else "") + repr(e)[-300:]
 CASES = [("stress", 1, .25), ("stress", .5, .25), ("strain", 1, 0), ("strain", .5, 0), ("axi", 1, 0), ("axi", .5, 0), ("magnet", 1, 0), ("magnet", .5, 0), ("wet", 1, 0), ("stress", 1, 8.0)]
 def one(c):
     try: return compare(*c)
@@ -61,6 +80,12 @@ def one(c):
 if __name__ == "__main__":
     from concurrent.futures import ProcessPoolExecutor
     bad = 0
+    if sys.argv[1:2] == ["touch"]:      # the corners are rounded: at a sharp one CalculiX pushes sideways even without friction, and the pressure has no limit
+        with ProcessPoolExecutor(3) as ex:
+            for s, r in ex.map(pressed, range(int((sys.argv[2:] or [100])[0]), int((sys.argv[3:] or [112])[0]))):
+                if isinstance(r, str): its = r.startswith("CalculiX"); bad += not its; print("info " if its else "CRASH", s, r); continue
+                n, e, w, rms, mu, big = r; ok = e < .01 and rms < .05; bad += not ok; print(f"{'pass' if ok else 'FAIL'}  shape {s}, {n} nodes, friction {mu}{', large movements' if big else ''}: movement differs by {100 * e:.2g} % (at worst {100 * w:.2g} %), stress by {100 * rms:.2g} % of the peak", flush=True)
+        print("problems:", bad); sys.exit(bad > 0)
     with ProcessPoolExecutor(2) as ex:
         for (mode, fine, thick), r in zip(CASES, ex.map(one, CASES)):
             if isinstance(r, str): print("CRASH", mode, fine, r); bad += 1; continue
