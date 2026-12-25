@@ -111,7 +111,9 @@ def harm(S, P, M, G, skin, f=1.0, book=None):
     lo, hi = e.min(0), e.max(0); start = np.where(hi >= -lo, hi, lo); other = np.where(hi >= -lo, lo, hi); t0, t1 = np.argmax(e == start, 0), np.argmax(e == other, 0)
     if P is None and M.K:      # stress at the two ends of the largest swing, as the metal really has it
         s0 = M.real(start / k); s1 = s0 + 2 * np.sign(other - start) * M.real(np.abs(other - start) / 2 / k); ease = np.where(np.abs(start) > 0, np.abs(s0) / np.maximum(np.abs(start / k), 1e-300), 1.0)
+    f0 = f
     for w, a, b, i, j, _ in cycles(e):
+        f = f0[w] if np.ndim(f0) else f0      # one share for all of them, or one each
         ea = np.abs(b - a) / 2 / k[w]; mean = (a + b) / 2 / k[w]; lift = (tr[i, w] + tr[j, w]) / 2 / k[w]
         if M.by == "weld": amp = ea
         else:
@@ -137,7 +139,7 @@ def harm(S, P, M, G, skin, f=1.0, book=None):
 class Life:
     """The whole question: where a part breaks first, and after how many rounds."""
     def __init__(self, r):
-        self.r, self.q = r, r.job["life"]; self.metals = {k: Metal(v) for k, v in self.q["metals"].items()}; self.f = float(self.q.get("chance") or 1.0); self.want = float(self.q.get("want") or 0); self.round = Round(r); self.info = {}; self.steady = not r.job.get("time")
+        self.r, self.q = r, r.job["life"]; self.metals = {k: Metal(v) for k, v in self.q["metals"].items()}; self.f = float(self.q.get("chance") or 1.0); self.fw = float(self.q.get("weld") or self.f); self.want = float(self.q.get("want") or 0); self.round = Round(r); self.info = {}; self.steady = not r.job.get("time")
     def judge(self):
         """Life everywhere, from the moments that were kept."""
         r, R = self.r, self.round; t = time.time(); R.pick(np.argsort(R.when, kind="stable")) if not self.steady else None; ids = [d["id"] for d in r.job["domains"]]; S = np.stack(R.S); P = np.stack(R.P) if R.P[0] is not None else None; n = len(R.one); faces = S.shape[1] // n; reg = np.tile(R.reg, faces); own = np.tile(R.metal, faces); X = np.tile(R.X, (faces, 1)); self.S, self.P, self.reg, self.X, self.own = S, P, reg, X, own
@@ -147,9 +149,10 @@ class Life:
             if not len(w): continue
             if M.notch and M.by != "weld" and not r.plate: G[w] = self.slope(w, M)
             for g, i in ((True, w[own[w]]), (False, w[~own[w]])):
-                if len(i): self.L[i], self.top[i] = harm(S[:, i], P[:, i] if g else None, M, G[i], skin[i], self.f)
+                if len(i): self.L[i], self.top[i] = harm(S[:, i], P[:, i] if g else None, M, G[i], skin[i], self.share(M))
         self.L, self.top = (q.reshape(faces, n) for q in (self.L, self.top)); self.face = np.argmin(np.nan_to_num(self.L, nan=FULL + 1) - 1e-13 * np.nan_to_num(self.top), 0) if faces > 1 else np.zeros(n, int); i = np.arange(n)
         self.life, self.amp = self.L[self.face, i], self.top[self.face, i]; r.tick("fatigue", t)
+    def share(self, M): return self.fw if M.by == "weld" else self.f      # of the average strength. Welds scatter more
     def skin(self):
         """Which points lie at a free surface."""
         r, R = self.r, self.round; T = r.P.reshape(-1, 6, 2); solid = np.isin(r.elreg, R.which); E = np.flatnonzero(solid); num = np.full(len(r.P), -1); num[R.at] = R.back; ends = ((0, 1, 3), (1, 2, 4), (0, 2, 5)); a = np.concatenate([num[E * 6 + p] for p, _, _ in ends]); b = np.concatenate([num[E * 6 + q] for _, q, _ in ends]); m = np.concatenate([num[E * 6 + q] for _, _, q in ends])
@@ -183,21 +186,26 @@ class Life:
                 q = w[self.own[p] == g]
                 if not len(q): continue
                 a = i[q]; lo, hi = np.full(len(q), -3.0), np.full(len(q), 3.0); S, P = self.S[:, a], self.P[:, a] if g else None
-                for _ in range(16): m = (lo + hi) / 2; L, _ = harm(S if g else S * (10 ** m)[None, :, None], P, M, self.G[a], self.skin_[a], self.f / 10 ** m if g else self.f); ok = L >= goal * (1 - 1e-9); lo, hi = np.where(ok, m, lo), np.where(ok, hi, m)
+                for _ in range(16): m = (lo + hi) / 2; L, _ = harm(S if g else S * (10 ** m)[None, :, None], P, M, self.G[a], self.skin_[a], self.share(M) / 10 ** m if g else self.share(M)); ok = L >= goal * (1 - 1e-9); lo, hi = np.where(ok, m, lo), np.where(ok, hi, m)
                 o[q] = 10 ** ((lo + hi) / 2)
         return o
     def fields(self):
         """What is drawn and measured: values at the corners and edge middles of every triangle."""
         r, R = self.r, self.round; n = len(R.one); full = lambda v: (lambda o: (o.__setitem__(R.at, v[R.back]), o)[1])(np.full(len(r.P), np.nan)); self.res = self.reserve(np.arange(n) + n * self.face) if self.want else None
         return {"life": full(self.life), "swing": full(self.amp), **({"fres": full(np.clip(self.res, 1e-3, 1e3))} if self.res is not None else {})}
+    def peaks(self):
+        """Points that are worse off than everything around them, so that the flank of a peak doesn't count as a place of its own."""
+        r, R = self.r, self.round; num = np.full(len(r.P), -1); num[R.at] = R.back; I = num[np.flatnonzero(np.isin(r.elreg, R.which))[:, None] * 6 + np.arange(6)]; amp = np.nan_to_num(self.amp); s = np.where(self.life >= FULL, FULL + 1 - amp / max(float(amp.max()), 1e-300), np.nan_to_num(self.life, nan=99))
+        T = r.P.reshape(-1, 6, 2)[np.flatnonzero(np.isin(r.elreg, R.which))]; a, b = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]; self.size = np.zeros(len(s)); np.maximum.at(self.size, I.reshape(-1), np.repeat(np.sqrt(np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])), 6))
+        low = np.full(len(s), 1e9); np.minimum.at(low, I.reshape(-1), np.repeat(s[I].min(1), 6)); return s <= low + 1e-6
     def worst(self, n=6):
         """The places that go first, each with its life on average and for nearly all parts, and what happens there."""
-        r, R = self.r, self.round; ids = [d["id"] for d in r.job["domains"]]; X = R.X; L = max(np.ptp(X[:, 0]), np.ptp(X[:, 1])); left = np.isfinite(self.life) & (self.amp > 0); o = np.lexsort((-np.nan_to_num(self.amp), np.nan_to_num(self.life, nan=99))); out = []
+        r, R = self.r, self.round; ids = [d["id"] for d in r.job["domains"]]; X = R.X; L = max(np.ptp(X[:, 0]), np.ptp(X[:, 1])); left = np.isfinite(self.life) & (self.amp > 0) & self.peaks(); o = np.lexsort((-np.nan_to_num(self.amp), np.nan_to_num(self.life, nan=99))); out = []
         for k in o:
             if not left[k]: continue
             near = np.hypot(*(X - X[k]).T) < .05 * L; left &= ~near; i = k + len(R.one) * self.face[k]; d = ids[R.reg[k]]; M = self.metals[d]; book = []; mean, most, least = (float(self.twice([i], f, book if f == 1.0 else None)[0]) for f in (1.0, .753, .897)) if M.by != "weld" else (float(self.twice([i], f, book if f == 1.0 else None)[0]) for f in (1.0, .622, .821)); sure = float(self.twice([i], .699 if M.by == "weld" else .814)[0])
             rows = sorted((dict(amp=float(q["amp"][0]), lo=float(q["lo"][0]), hi=float(q["hi"][0]), N=min(float(q["N"][0]), 99.0), i=int(q["i"][0]), j=int(q["j"][0]), **({"real": [float(q["real"][0][0]), float(q["real"][1][0])]} if q["real"] else {})) for q in book[0]), key=lambda q: q["N"])
-            out.append(dict(at=X[k].tolist(), region=d, life=float(self.life[k]), mean=mean, sure=sure, most=most, least=least, amp=float(self.amp[k]), skin=bool(self.skin_[k]), slope=float(self.G[i]), support=float(M.support(self.G[[i]])[0]), face=int(self.face[k]) if r.plate else None, swings=rows[:12], count=len(rows), **({"reserve": float(self.res[k])} if self.res is not None else {})))
+            out.append(dict(at=X[k].tolist(), size=float(self.size[k]), region=d, life=float(self.life[k]), mean=mean, sure=sure, most=most, least=least, amp=float(self.amp[k]), skin=bool(self.skin_[k]), slope=float(self.G[i]), support=float(M.support(self.G[[i]])[0]), face=int(self.face[k]) if r.plate else None, swings=rows[:12], count=len(rows), **({"reserve": float(self.res[k])} if self.res is not None else {})))
             if len(out) >= n or self.life[k] >= FULL and len(out) >= 1: break
         return out
     def probe(self, p):

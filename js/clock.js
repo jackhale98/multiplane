@@ -1,5 +1,5 @@
 // Everything on screen that has to do with time: the strip under the drawing, how a load varies, and the charts of a whole run.
-import { h, ic, btn, seg, pick, sw, sec } from './ui.js'; import { UNITS, SIGNALS, VARIES, WARM, WHEN, fresh, lively, varied, signal, at, clockText, nearest, fair, distinct, starts, LOADED, whenOf } from './time.js'; import { carries } from './job.js'; import { ticks, lineChart } from './plot.js'; import { value } from './expr.js'; import { fmt, QTY, stepped, yields } from './catalog.js';
+import { h, ic, btn, seg, pick, sw, sec } from './ui.js'; import { UNITS, SIGNALS, VARIES, WARM, WHEN, fresh, lively, varied, signal, at, clockText, nearest, fair, distinct, starts, LOADED, whenOf } from './time.js'; import { carries } from './job.js'; import { ticks, lineChart } from './plot.js'; import { value } from './expr.js'; import { fmt, QTY, WORN, stepped, yields } from './catalog.js'; import { CHANCE, chanceOf } from './lives.js';
 const NS = 'http://www.w3.org/2000/svg', el = (t, a = {}, ...k) => { const e = document.createElementNS(NS, t); for (const i in a) if (a[i] !== undefined) e.setAttribute(i, a[i]); e.append(...k); return e; };
 const TU = m => m.time?.unit || 's', SHORT = { ramp: 'ramps', pulse: 'for a while', cycle: 'on and off', swing: 'swings', table: 'by a table' };
 // What runs along the bottom of a result: time in the unit of the project, or for steady loads that go on a little at a time how much of them is on.
@@ -49,13 +49,13 @@ function preview(a, s, end, u, unit) {
 
 // ---- measurements of a run
 export function whenBox(ui, id, p, up) {
-  const m = ui.app.m, load = stepped(m) ? { go: LOADED[m.physics.goes] ? m.physics.goes : 'up' } : null; if (!m.time?.on && !load || p.qty === 'first' || p.qty === 'gives') return null; const form = p.kind === 'formula', now = form && (p.when || 'once') === 'once' ? 'once' : whenOf(p, load), u = TU(m), L = Object.entries(load ? LOADED[load.go] : WHEN).map(([k, n]) => [k, n.toLowerCase()]);
+  const m = ui.app.m, load = stepped(m) ? { go: LOADED[m.physics.goes] ? m.physics.goes : 'up' } : null; if (!m.time?.on && !load || p.qty === 'first' || p.qty === 'gives' || p.qty in WORN) return null; const form = p.kind === 'formula', now = form && (p.when || 'once') === 'once' ? 'once' : whenOf(p, load), u = TU(m), L = Object.entries(load ? LOADED[load.go] : WHEN).map(([k, n]) => [k, n.toLowerCase()]);
   return [pick(form ? 'Work it out' : load ? 'Read it' : 'Over time', now, form ? [['once', 'from the numbers shown here'], ...L] : L, v => up(q => { q.when = v; if (v === 'reach') q.level ??= String(+(ui.app.read[id]?.v || 1).toPrecision(2)); }), { k: 'pwh' }), now === 'reach' && ui.field('The value to reach', p.level, v => up(q => { q.level = v; }), { k: 'plv' }), !load && !['once', 'end'].includes(now) && ui.field('Count from', p.since, v => up(q => { if (v) q.since = v; else delete q.since; }), { unit: u, opt: true, ph: 'the start', k: 'psi' })];
 }
 // the words under a measurement: which number of the run it is
 const numOr = (v, env) => { try { return value(v, env); } catch { return v; } };
 export function whenText(a, p, o) {
-  const m = a.m, load = a.clock?.load; if (load && !m.time?.on) {
+  if (p.qty in WORN) return p.kind === 'formula' ? '' : a.m.life && p.qty !== 'swing' ? CHANCE[chanceOf(a.m.life)][0] : ''; const m = a.m, load = a.clock?.load; if (load && !m.time?.on) {
     if (p.qty === 'first' || p.qty === 'gives' || p.kind === 'formula' && (p.when || 'once') === 'once') return ''; const w = whenOf(p, load), at = o?.t !== undefined ? stampOf(a, o.t) : '';
     return { end: load.go === 'off' && load.gives === null ? 'with the load off again' : load.go === 'limit' || load.gives !== null ? at && `at ${at}, ${load.gives !== null ? 'just before it gives way' : 'where the run stops'}` : '', full: 'with all of the load on', max: `highest, at ${at}`, min: `lowest, at ${at}`, reach: `load to reach ${p.level}${unitOfProbe(p)}` }[w] || '';
   }

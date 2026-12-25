@@ -40,6 +40,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `py/moving.py`, `js/gaps.js` | Parts that move in the field that pulls on them, and the point where a gap snaps shut |
 | `py/contact.py`, `js/contact.js` | Parts that press on each other, slide and come apart |
 | `py/yielding.py`, `js/metal.js`, `js/yields.js` | Metal that yields: the rule it follows, the strength curve from a data sheet, and its panels |
+| `py/life.py`, `js/lives.js`, `js/fatigue.js` | How often a part takes its load before it cracks: counting the swings, the strength curve of a material, and its panels |
 | `py/march.py`, `js/time.js`, `js/clock.js` | Steps through time, how a load varies, and the time bar |
 | `py/plates.py`, `js/sheet.js`, `js/tilt.js` | Plates that bend out of the page, and the tilted view of them |
 | `py/modes.py`, `js/shapes.js` | Natural frequencies and buckling, and how they are named and drawn |
@@ -185,7 +186,21 @@ Checked against answers worked out by hand: a bar in a pull test, a thin plate p
 
 Twenty-four parts of random shape, load and metal were compared with CalculiX, point by point, half of them let go again. The movement differs by at most 0.3% of its largest value in long and round parts, by 0.5% in thin plates of metal that hardens, and by 1.4% in thin plates of metal that keeps its strength. CalculiX treats a thin plate as a solid slab, which is a little too stiff in the narrow bands where such metal yields; plates pulled two ways at once match the sum by hand exactly. The stress locked in after letting go differs by up to 4% of its peak. For random parts that touch and yield, CalculiX finds an answer for about one pair in three; in those the movement differs by at most 0.5% on average, and by 2% at the worst point.
 
-It covers thin plates, long parts and round parts, with metal that yields the same way in every direction. It doesn't cover cracks, wear, fatigue, creep, or strength that depends on speed. Bending plates and beams stay elastic, and natural frequencies and buckling are for metal that springs back. To find the load where a slender part buckles and yields together, switch on *Large movement* and raise the load until it gives way.
+It covers thin plates, long parts and round parts, with metal that yields the same way in every direction. It doesn't cover cracks, wear, creep, or strength that depends on speed; for loads that come and go see [Fatigue life](#fatigue-life). Bending plates and beams stay elastic, and natural frequencies and buckling are for metal that springs back. To find the load where a slender part buckles and yields together, switch on *Large movement* and raise the load until it gives way.
+
+## Fatigue life
+
+A part can carry a load once and still crack after enough repeats. Switch on *Loads come and go* in Set up to find how many it takes.
+
+- **The load** goes on and off, swings back and forth, moves between two levels, or follows a record you paste. Choose which loads, warmth or spin come and go; the rest stays on. With *Change over time* on, one run is one round.
+- **The material** is estimated from its tensile strength, or taken from points of a test, strain-life constants, or the class of a weld. The finish of the surface counts too.
+- **The result** is the life that 99 of 100 parts reach (or 50, 90 or 99.9), the life of the average part, where the first crack starts, a map of the life, and how much the load could grow if you say how long it has to last.
+
+How it works: the stress is followed through one round at every point of the mesh, or through several where friction or yielding metal still settles. The swings are counted by the rainflow method. Each one gets its harm from the strength curve, with the steady part of the stress after Walker, local yielding after Neuber, less harm at small notches after the FKM guideline, and small swings below the limit after Haibach. The harm adds up (Miner). Brittle metals and welds are judged on the plane where the pull swings most. For welds, draw the toe and the root with a radius of 1 mm and use class 225 for steel or 71 for aluminium.
+
+Checked against the example in ASTM E1049, sums by hand, and 419 lives that NACA measured on strips of aluminium and steel with holes and notches. With a curve from tests on plain strips of the same metal, 9 in 10 strips with a hole broke between a third and three times the life shown, and all of them between a tenth and ten times. With the curve estimated from tensile strength alone, about half were within three times, and 97 in 100 within ten times. In steel, wide notches come out about half as long as measured, and small sharp ones mostly last 5 to 10 times longer than shown. The average part was compared, not the 99 in 100.
+
+Fatigue lives scatter: two parts cut from the same bar can differ by a factor of three. Use the result to compare designs and find the weak spot, and test a real part before anything depends on it. The life ends when a crack about a millimetre long has formed. It doesn't cover rust or salt water, metal that is hot enough to creep, stress left from making the part unless metal yields in the model, hardened skins, wear where parts rub, or how a crack goes on to grow. Plastics, rubber, glass and ceramics are left out, and so are beams. The hum of an alternating current counts as a steady push.
 
 ## Change over time
 
@@ -231,13 +246,15 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/lumps.py 0 60` | Random parts that touch. Give the first and last number, and `kinds`, `lumps` or `rounded` to run only those |
 | `python3 test/yielding.py` | Metal that yields: pull tests, bending and springback, limit loads, cycles, heat, contact, swinging, hardness. Add part of a test's name to run only that |
 | `node test/metal.mjs` | Strength curves from data sheets, formulas in time, and yielding in the app with mouse and touch. Add `curves`, `time` or `app` to run only that |
+| `python3 test/life.py` | Fatigue: counting swings, lives worked out by hand, and 419 lives measured on strips with holes and notches. Add `rain`, `hand`, `holes`, `notches` or `ways` to run only that |
+| `node test/fatigue.mjs` | Strength curves from what a material gives, every example that bears a load with fatigue switched on (needs `PY`), and the app with mouse and touch. Add `rules`, `parts` or `app` to run only that |
 | `python3 test/review.py` | What an independent review of the solver found wrong, kept as tests: cooling parts with mass, totals at edges that meet, joints, turning pressure, heat from shear, the CalculiX file (needs `ccx`). Add names to run only those |
 | `node test/review.mjs` | The same for the app: when the mesh check may say it passed, impossible inputs, and the warnings that were missing |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`). Add `touch` for random parts that touch, `yield` for random parts that yield and are let go, `dent` for both at once |
 
 The app and almost all of its tests were written by an AI. A second AI of the same kind, which hadn't worked on the solver, then checked what is built on top of NGSolve with references of its own. It found 16 problems; each is now fixed or gets a warning in the app, and `test/review.py` and `test/review.mjs` keep it that way. No engineer has reviewed the app yet.
 
-The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs` and `review.mjs` need `PY` set to the Python that has NGSolve.
+The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` points to a native build of the compiled solver; `test/fast.py` says how. The browser tests also need Playwright, found through `NODE_PATH`, and `browser-bench.mjs`, `review.mjs` and `fatigue.mjs` need `PY` set to the Python that has NGSolve.
 
 ## Limits
 
@@ -249,7 +266,7 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 - Flow through the page is settled flow, and isn't available for round parts. In a turbulent channel, rising warm fluid is left out.
 - Plates are flat to begin with: no curved shells, folds or one-sided ribs. Magnetics and electrostatics don't work on them.
 - Frequencies and buckling: round parts that go oval are not covered. A beam has the same section and bending moment all along, no twisting load, and doesn't bend under its own weight. Fluid pressure is not passed to it.
-- Metal: see [Metal that yields](#metal-that-yields) for what it leaves out. No wear, fatigue or cracks.
+- Metal: see [Metal that yields](#metal-that-yields) and [Fatigue life](#fatigue-life) for what they leave out. No wear, and cracks aren't followed once they are there.
 - Contact: see [Parts that touch](#parts-that-touch) for what it leaves out.
 - Flow and heat push on the structure, but the moving structure does not change the flow.
 - CalculiX is export only. It models a thin plate as a 3D slab, so where a part is about as thick as it is wide, an exported plate comes out a few percent stiffer and its peaks differ. The gap shrinks with thinner plates and finer meshes.
