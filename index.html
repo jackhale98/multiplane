@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Multiplane: 2D engineering simulation in your browser</title>
-<meta name="description" content="Draw a part, load it, and see where it gives. Multiplane solves stress, heat, flow, electricity and magnetism in two dimensions, in your browser, for free.">
+<title>Multiplane: 2D finite element analysis in your browser</title>
+<meta name="description" content="Free 2D finite element analysis in your browser. Sketch a part, set its materials and loads, and solve for stress, heat, flow, electric current and magnetic fields.">
 <meta property="og:title" content="Multiplane">
-<meta property="og:description" content="Draw a part, load it, and see where it gives. 2D engineering simulation in your browser, for free.">
+<meta property="og:description" content="Free 2D finite element analysis in your browser. Sketch a part, set its materials and loads, and solve for stress, heat, flow, electric current and magnetic fields.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://jackhale98.github.io/multiplane/">
 <meta property="og:image" content="https://jackhale98.github.io/multiplane/assets/front/card.png">
@@ -38,8 +38,8 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
   <div id="letters"><canvas tabindex="0" role="application" aria-label="The word Multiplane as ten steel letters standing in the ground. Left and right arrows choose a letter, Enter gives it a tug."></canvas></div>
   <div class="plate">
     <div id="say">
-      <h1>Draw a part, load it, and see where it gives.</h1>
-      <p>Multiplane solves stress, heat, flow, electricity and magnetism in two dimensions, together where they affect each other. It runs in your browser and it’s free.</p>
+      <h1>2D finite element analysis in your browser</h1>
+      <p>Sketch a part, set its materials and loads, and solve for stress, heat, flow, electric current or magnetic fields. They can be coupled in one model. It’s free and needs no account.</p>
       <p class="acts"><a class="go" id="start" href="app.html#new">Start drawing</a><a class="alt" href="#examples">Open an example</a><a class="alt" id="fresh" href="app.html#new" hidden>Start a new drawing</a></p>
     </div>
     <div id="read">
@@ -56,81 +56,81 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
 
 <section id="planes">
   <div class="text">
-    <h2>One drawing, four answers</h2>
-    <p>Current warms this copper busbar. Warm copper resists more, so it warms further. Water underneath carries the heat off, and whatever stays makes the bar grow against its bolt.</p>
-    <p>You draw the bar once and say what happens at each edge. The solver works out the rest together.</p>
+    <h2>A water-cooled busbar</h2>
+    <p>Current heats the copper, and hot copper has a higher resistance, so it heats up more. Water in the channel underneath takes the heat away. The bar is held at its left end and at the bolt hole, so it can’t expand freely, and that puts it under stress.</p>
+    <p>The four planes show current, temperature, water flow and stress. All four come from one sketch and are solved together.</p>
   </div>
   <canvas role="img" aria-label="The busbar drawn on four planes above each other: the current in it, its temperature, the water moving under it, and the stress in it"></canvas>
   <div class="ctl">
     <label class="slide"><span>Current through the bar</span><output id="ampsv" for="amps">1,600 A</output><input id="amps" type="range" min="200" max="2000" step="10" value="1600"></label>
-    <dl class="row"><div><dt>Heat it makes</dt><dd id="w-heat">27 W</dd></div><div><dt>Hottest copper</dt><dd id="w-hot">80 °C</dd></div><div><dt>Highest stress</dt><dd id="w-stress">160 MPa</dd></div></dl>
-    <p><a class="alt" href="app.html#example=busbar">Open this busbar</a></p>
+    <dl class="row"><div><dt>Heat loss</dt><dd id="w-heat">27 W</dd></div><div><dt>Highest temperature</dt><dd id="w-hot">80 °C</dd></div><div><dt>Highest stress</dt><dd id="w-stress">160 MPa</dd></div></dl>
+    <p><a class="alt" href="app.html#example=busbar">Open in the app</a></p>
   </div>
 </section>
 
 <section id="breeze">
   <canvas role="img" aria-label="Warm air trailing from a round post in swirls, first to one side and then to the other"></canvas>
   <div class="text">
-    <h2>Some answers never settle</h2>
-    <p>Cool air drifts past a warm post at 16 cm a second. The warm air behind it swings from side to side, three times a second. This is one full round, shown ten times slower.</p>
-    <p><a class="alt" href="app.html#example=post">Open this breeze</a></p>
+    <h2>Vortex shedding behind a warm post</h2>
+    <p>Air at 16 cm/s flows past a post that is kept at 60 °C. The wake swings from side to side with a period of 0.3 seconds. This is one period, played ten times slower.</p>
+    <p><a class="alt" href="app.html#example=post">Open in the app</a></p>
   </div>
-  <div class="strip"><button id="play" type="button">Pause</button><label><span>Sideways push on the post</span><svg viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path id="push" d=""/></svg><input id="when" type="range" min="0" max="1000" step="1" value="0" aria-label="Moment within one round"></label></div>
+  <div class="strip"><button id="play" type="button">Pause</button><label><span>Lift force on the post</span><svg viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path id="push" d=""/></svg><input id="when" type="range" min="0" max="1000" step="1" value="0" aria-label="Moment within one round"></label></div>
 </section>
 
 <section id="corner">
   <div class="text">
-    <h2>Change one number, get another life</h2>
-    <p>This steel bracket takes 300 kg, on and off, thousands of times. It weighs almost the same with every radius in its corner. How long it lasts is another matter.</p>
+    <h2>Fatigue life of a bracket</h2>
+    <p>A 300 kg load goes on and off this steel bracket. Stress peaks in the inside corner, so a larger radius there makes the bracket last longer. It adds very little weight.</p>
   </div>
   <canvas role="img" aria-label="A steel bracket held at its left side, carrying 300 kg near its tip. The stress is highest at the inside corner."></canvas>
   <div class="ctl">
     <label class="slide"><span>Radius of the corner</span><output id="radiusv" for="radius">4 mm</output><input id="radius" type="range" min="0" max="11" step="1" value="2"></label>
-    <p class="big"><b id="life">41,900</b><span id="lifeu">loads until 1 in 100 has cracked</span></p>
+    <p class="big"><b id="life">41,900</b><span id="lifeu">load cycles until 1 in 100 has cracked</span></p>
     <svg id="lives" role="img" aria-label="Life of the bracket against the radius of its corner, from about 10,000 loads at 2 mm to no end at 16 mm and more"></svg>
-    <p class="after">Highest stress <b id="peak">533 MPa</b>. In the app, any size, load or material can be a number like this. Sweep it, or let the app search for the best one.</p>
-    <p><a class="alt" href="app.html#example=bracket">Open this bracket</a></p>
+    <p class="after">Highest stress <b id="peak">533 MPa</b>. Any dimension, load or material value can be a parameter. You can sweep it over a range, or have the app search for the value that meets a target.</p>
+    <p><a class="alt" href="app.html#example=bracket">Open in the app</a></p>
   </div>
 </section>
 
 <section id="accuracy">
   <div class="text">
-    <h2>How close it gets</h2>
-    <p>Each of these has a published answer. The third column is what Multiplane gave, solved in an ordinary browser.</p>
+    <h2>Accuracy</h2>
+    <p>Six results from published benchmarks, and what Multiplane gives for them in an ordinary browser.</p>
   </div>
   <div class="scroll"><table>
     <thead><tr><th scope="col">Problem</th><th scope="col">Published</th><th scope="col">Multiplane</th><th scope="col">Difference</th></tr></thead>
     <tbody>
-    <tr><th scope="row">Strip bent into a curve<small>rise of the tip as a share of its length, elastica theory</small></th><td>0.3017</td><td>0.3017</td><td style="--d:.01"><i></i><span>+0.01%</span></td></tr>
-    <tr><th scope="row">Plate held all round<small>its lowest note, Leissa</small></th><td>17.496 Hz</td><td>17.495 Hz</td><td style="--d:-.01"><i></i><span>−0.01%</span></td></tr>
-    <tr><th scope="row">Flow past a cylinder<small>drag, DFG benchmark 2D-1</small></th><td>5.580</td><td>5.581</td><td style="--d:.03"><i></i><span>+0.03%</span></td></tr>
-    <tr><th scope="row">Warm air turning in a box<small>heat it carries, de Vahl Davis, Ra = 10⁶</small></th><td>8.800</td><td>8.822</td><td style="--d:.25"><i></i><span>+0.25%</span></td></tr>
-    <tr><th scope="row">Strip with a hole<small>stress at the hole against the average, Heywood</small></th><td>3.149</td><td>3.174</td><td style="--d:.8"><i></i><span>+0.8%</span></td></tr>
-    <tr><th scope="row">The same cylinder<small>the small sideways force on it</small></th><td>0.01062</td><td>0.01084</td><td style="--d:2.11"><i></i><span>+2.1%</span></td></tr>
+    <tr><th scope="row">Cantilever with large deflection<small>tip rise divided by length, elastica theory</small></th><td>0.3017</td><td>0.3017</td><td style="--d:.01"><i></i><span>+0.01%</span></td></tr>
+    <tr><th scope="row">Square plate, clamped edges<small>first natural frequency, Leissa</small></th><td>17.496 Hz</td><td>17.495 Hz</td><td style="--d:-.01"><i></i><span>−0.01%</span></td></tr>
+    <tr><th scope="row">Flow past a cylinder<small>drag coefficient, DFG benchmark 2D-1</small></th><td>5.580</td><td>5.581</td><td style="--d:.03"><i></i><span>+0.03%</span></td></tr>
+    <tr><th scope="row">Natural convection in a square box<small>Nusselt number at Ra = 10⁶, de Vahl Davis</small></th><td>8.800</td><td>8.822</td><td style="--d:.25"><i></i><span>+0.25%</span></td></tr>
+    <tr><th scope="row">Strip with a hole<small>stress concentration factor, Heywood</small></th><td>3.149</td><td>3.174</td><td style="--d:.8"><i></i><span>+0.8%</span></td></tr>
+    <tr><th scope="row">Flow past a cylinder<small>lift coefficient, DFG benchmark 2D-1</small></th><td>0.01062</td><td>0.01084</td><td style="--d:2.11"><i></i><span>+2.1%</span></td></tr>
     </tbody>
   </table></div>
   <div class="text two">
-    <p><b>Fatigue is far rougher.</b> Against 419 strips of metal that NACA broke in 1956, 9 in 10 with a hole lasted between a third and three times what Multiplane says, and that was with tests on the same metal to go by.</p>
-    <p><b>The app and its tests were written by an AI,</b> and no engineer has reviewed them yet. Never rely on it alone where a failure could hurt someone. <a href="app.html#accuracy">See how each kind of problem was tested</a></p>
+    <p><b>Fatigue life is much less certain.</b> In 1956 NACA published 419 tests on aluminium and steel strips with holes and notches. Of the strips with a hole, 9 in 10 lasted between a third and three times what Multiplane predicts from a curve measured on the same metal. If the curve is only estimated from tensile strength, about half do.</p>
+    <p><b>An AI wrote the app and its tests,</b> and no engineer has reviewed them yet. If a failure could hurt someone, check the result independently. <a href="app.html#accuracy">See how each kind of problem was tested</a></p>
   </div>
 </section>
 
 <section id="covers">
   <h2>What it solves</h2>
   <dl>
-    <div><dt>Structure</dt><dd>Stress and movement in plates, long parts and round parts. Parts that touch and slide, metal that yields, buckling, natural frequencies, plates that bend out of the page, fatigue life.</dd></div>
-    <div><dt>Heat</dt><dd>Conduction, cooling by air and water, radiation, heat from currents, and the stress all of it causes.</dd></div>
-    <div><dt>Flow</dt><dd>Smooth flow in the page, air that rises because it is warm, and water or air through channels, turbulent too.</dd></div>
-    <div><dt>Electricity</dt><dd>Currents in metal, and voltage, charge and capacitance between electrodes.</dd></div>
-    <div><dt>Magnetism</dt><dd>Coils, magnets, steel that saturates, alternating currents, and the pull that closes a relay.</dd></div>
-    <div><dt>Time</dt><dd>Anything that warms up, swings, slows down or shakes, with loads that change as you say.</dd></div>
-    <div><dt>What if</dt><dd>Sweeps over any number, a search for the best design, measurements with targets, and a check of the mesh.</dd></div>
-    <div><dt>In and out</dt><dd>Drawings from DXF and SVG files. Models for CalculiX, for a second opinion.</dd></div>
+    <div><dt>Structure</dt><dd>Plane stress, plane strain, axisymmetric parts and plates in bending. Contact with friction, yielding, large deflection, buckling, natural frequencies, fatigue life.</dd></div>
+    <div><dt>Heat</dt><dd>Conduction, convection, radiation, heating by electric current, and thermal stress.</dd></div>
+    <div><dt>Flow</dt><dd>Laminar flow in the plane of the drawing, natural convection, and laminar or turbulent flow in channels that run through the page.</dd></div>
+    <div><dt>Electricity</dt><dd>Current in conductors. Electric fields, charge and capacitance between electrodes.</dd></div>
+    <div><dt>Magnetism</dt><dd>Coils, permanent magnets, saturating steel, alternating currents, and the force on moving parts.</dd></div>
+    <div><dt>Over time</dt><dd>Warming up and cooling down, vibration, unsteady flow, and loads given as a formula of time.</dd></div>
+    <div><dt>Parameter studies</dt><dd>Sweeps, optimisation, measurements with targets, and mesh convergence checks.</dd></div>
+    <div><dt>Files</dt><dd>Imports DXF and SVG drawings. Exports CalculiX input files, so you can check a result with another solver.</dd></div>
   </dl>
 </section>
 
 <section id="examples">
-  <h2>Open one and change it</h2>
+  <h2>Examples</h2>
   <!-- examples: written by front/examples.mjs --><ul>
     <li><a href="app.html#example=busbar"><svg viewBox="0 0 180 104" aria-hidden="true"><path d="M160.9 61.4L160.8 60.3L160.5 59.3L160 58.4L159.4 57.6L158.6 56.9L157.6 56.4L156.6 56.1L155.6 56L154.5 56.1L153.5 56.4L152.6 56.9L151.8 57.6L151.1 58.4L150.6 59.3L150.3 60.3L150.2 61.4L150.3 62.4L150.6 63.4L151.1 64.3L151.8 65.2L152.6 65.8L153.5 66.3L154.5 66.6L155.6 66.7L156.6 66.6L157.6 66.3L158.6 65.8L159.4 65.2L160 64.3L160.5 63.4L160.8 62.4L160.9 61.4Z"/><path d="M3 85.5L177 85.5L177 74.8L56.5 74.8L55.8 75L55.3 75.6L55.2 78.8L48.5 78.8L48.5 76.1L48.3 75.3L47.7 74.9L3 74.8Z" fill="#9fcbe8"/><path d="M56.5 74.8L177 74.8L177 48L119.4 48L118.7 47.9L117.9 47.7L117.2 47.3L116.6 46.8L116.1 46.2L115.7 45.5L115.5 44.8L115.4 44L115.4 18.5L91.3 18.5L91.3 44L91.3 44.8L91 45.5L90.7 46.2L90.2 46.8L89.6 47.3L88.9 47.7L88.1 47.9L87.3 48L3 48L3 74.8L47.2 74.8L47.9 75L48.4 75.6L48.5 78.8L55.2 78.8L55.2 76.1L55.4 75.3L56 74.9ZM160.9 61.4L160.8 62.4L160.5 63.4L160 64.3L159.4 65.2L158.6 65.8L157.6 66.3L156.6 66.6L155.6 66.7L154.5 66.6L153.5 66.3L152.6 65.8L151.8 65.2L151.1 64.3L150.6 63.4L150.3 62.4L150.2 61.4L150.3 60.3L150.6 59.3L151.1 58.4L151.8 57.6L152.6 56.9L153.5 56.4L154.5 56.1L155.6 56L156.6 56.1L157.6 56.4L158.6 56.9L159.4 57.6L160 58.4L160.5 59.3L160.8 60.3L160.9 61.4Z" fill="#d08c60"/></svg><b>Cooled busbar</b><span>Current, Heat, Flow, Structure</span></a></li>
     <li><a href="app.html#example=actuator"><svg viewBox="0 0 180 104" aria-hidden="true"><path d="M3 64.6L177 64.6L177 39.4L37.8 39.4L37.8 46.3L3 46.3L3 49.8L171.8 49.8L171.8 61.1L3 61.1Z" fill="#c9b98a"/></svg><b>Thermal actuator</b><span>Current, Heat, Structure</span></a></li>
@@ -171,17 +171,17 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
 <footer>
   <div class="notes"><h2>General notes</h2>
   <ol>
-    <li>Everything is worked out on your own computer or phone. Nothing you draw is sent anywhere.</li>
-    <li>The first solve downloads the solver, about 45 MB. After that it works without a connection.</li>
-    <li>Large meshes need a computer. Phones and tablets run out of memory sooner.</li>
-    <li>Flat models only. A part is a plate, endless, round about an axis, or a beam seen from its end.</li>
-    <li>The code is free under the MIT licence. The answers come from <a href="https://ngsolve.org">NGSolve</a>, and the dimensions in a drawing from FreeCAD’s constraint solver.</li>
+    <li>Models are solved on your own computer or phone. Nothing is uploaded.</li>
+    <li>The first solve downloads the solver, about 45 MB. After that the app works offline.</li>
+    <li>Use a computer for large meshes. Phones and tablets run out of memory sooner.</li>
+    <li>2D only: plates, long parts, axisymmetric parts and beam cross-sections.</li>
+    <li>MIT licence. The main solver is <a href="https://ngsolve.org">NGSolve</a>, and sketches use PlaneGCS, FreeCAD’s constraint solver.</li>
   </ol></div>
   <table class="block"><tbody>
     <tr><th scope="row">Drawing</th><td>Multiplane</td></tr>
-    <tr><th scope="row">Pictures</th><td>Solved with this app’s own solver</td></tr>
+    <tr><th scope="row">Pictures</th><td>Solved in Multiplane</td></tr>
     <tr><th scope="row">Units</th><td>Millimetres</td></tr>
-    <tr><th scope="row">Checked by</th><td>No engineer yet. <a href="https://github.com/jackhale98/multiplane/issues">Found a mistake?</a></td></tr>
+    <tr><th scope="row">Checked by</th><td>No engineer yet. <a href="https://github.com/jackhale98/multiplane/issues">Report a mistake</a></td></tr>
     <tr><th scope="row">Source</th><td><a href="https://github.com/jackhale98/multiplane">GitHub</a>, <a href="licences.html">licences</a></td></tr>
     <tr class="last"><td colspan="2"><a class="go" href="app.html">Open the app</a></td></tr>
   </tbody></table>
