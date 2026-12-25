@@ -47,6 +47,10 @@ Opening the file directly does not work, because browsers block workers and WebA
 | `sw.js` | Offline use, and the page headers that allow several cores |
 | `vendor/` | Unmodified engines. See `licences.html` |
 
+## How far to trust it
+
+Every result lists the kinds of problem in your model and how well each has been tested. *How accurate is this?* opens a page with the figures, what they were compared with, and where they are less sure. In short: the solver answers the problem you set up closely, most often within 1%, and the way a real part is simplified costs more than that. Nearly all tests compare with theory or with other programs, not with measurements. Never rely on this app alone where a failure could hurt someone.
+
 ## Bring in a drawing
 
 Drop a DXF or SVG file on the page, or choose *Open file*. A preview shows the size, the closed areas and anything that needs attention before you take it over, as a new project or added to the drawing you have open.
@@ -213,6 +217,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `node test/import.mjs` | DXF and SVG files with known shapes, cleaning them up, and the dialog with mouse and touch. Add `dxf`, `clean`, `svg` or `app` to run only that |
 | `python3 test/validate.py` | Published and closed-form answers, native NGSolve |
 | `node test/browser-bench.mjs` | The same answers inside Chromium |
+| `node test/accuracy.mjs` | The accuracy page: every kind of model finds its figures, they match this file, and nothing is cut off on any screen |
 | `node test/points.mjs` | Placing points, loads and supports on points and corners, and that every arrow points the way the solver pushes |
 | `python3 test/systems.py` | Thirty-six systems unlike the examples: several solids, several fluids, separate bodies, parts that touch, metal that yields, flow through the page. Known answers, and heat and force balances |
 | `python3 test/shapes.py` | Frequencies and buckling: textbook answers, and CalculiX on the same mesh and as 3D beams (needs `ccx`). Add `known`, `flat` or `beams` to run one part |
