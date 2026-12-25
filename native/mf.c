@@ -252,7 +252,7 @@ static f64 dot(const f64 *a, const f64 *b) { v2 s = splat(0), t = s; i32 i = 0; 
 static void axpy(f64 t, const f64 *a, f64 *b) { v2 s = splat(t); i32 i = 0; for (; i + 2 <= N; i += 2) st(b + i, MADD(ld(a + i), s, ld(b + i))); for (; i < N; i++) b[i] += t * a[i]; }
 static f64 Res; static i32 Its;
 EXPORT i32 solve(const f64 *val, const f64 *b, f64 *x, f64 tol, i32 maxit) {
-  static f64 H[42][42], cs[42], sn[42], g[43], y[42]; f64 *r = W2; Its = 0; for (i32 i = 0; i < N; i++) { x[i] = 0; r[i] = b[i] * Dr[i]; } f64 bn = __builtin_sqrt(dot(r, r)), rn = bn; if (!(bn < 1e300)) return -1; if (bn == 0) { Res = 0; return 0; } maxit = MIN(maxit, VM);
+  static f64 H[42][42], cs[42], sn[42], g[43], y[42]; f64 *r = W2; Its = 0; Res = __builtin_inf(); for (i32 i = 0; i < N; i++) { x[i] = 0; r[i] = b[i] * Dr[i]; } f64 bn = __builtin_sqrt(dot(r, r)), rn = bn; if (!(bn < 1e300)) return -1; if (bn == 0) { Res = 0; return 0; } maxit = MIN(maxit, VM);
   for (i32 outer = 0; outer < 3; outer++) {      // restart: the residual is recomputed from the true matrix, so the reported one is honest
     if (outer) { mult(val, x, r); for (i32 i = 0; i < N; i++) r[i] = b[i] * Dr[i] - r[i]; f64 now = __builtin_sqrt(dot(r, r)); Res = now / bn; if (!(now > tol * bn)) return Its; if (!(now < .5 * rn) || Its >= maxit) return Res < 1e-7 && Its < maxit ? Its : -1; rn = now; }
     for (i32 i = 0; i < N; i++) V[i] = r[i] / rn; g[0] = rn; i32 k = 0; for (; k < maxit - Its && k < 40;) {

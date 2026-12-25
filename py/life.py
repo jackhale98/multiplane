@@ -250,7 +250,12 @@ def follow(r):
     """Solve the structure at every share of the load, one after the other. The heat, the flow and the fields around it are there already."""
     job, q, on = r.job, r.job["life"], r.on; L = r.life; big = bool(job["physics"].get("largeDeflection")); import yielding, moving; tab = ["table", ["var", "t"], []]; T = r.G.get("T"); hot = q.get("warm") and T is not None; wet = q.get("flow") and on["flow"]; coils = bool(q.get("field"))
     wears = bool(job.get("contacts") or yielding.wanted(r)); bends = bool(wears or big or coils or (r.mag or r.est) and moving.wanted(r) or hot and r.warm_stiff()); P, lo, hi, way, period = plan(q, bends, wears); n = len(way); times = [float(i) for i in range(n)]; tab[2] += [[t, v] for t, v in zip(times, way)]
-    def wrap(b, keys): return {**b, **{k: ["*", tab, b[k]] for k in keys if b.get(k) not in (None, 0)}}
+    def wrap(b, keys):
+        o = {**b}
+        for k in keys:
+            a, _, c = k.partition("."); v = (o.get(a) or {}).get(c) if c else o.get(a)
+            if v not in (None, 0): o[a] = {**o[a], c: ["*", tab, v]} if c else ["*", tab, v]
+        return o
     new = {**job}
     for name, moves in (q.get("moves") or {}).items():      # which entries of which list come and go, and which of their values
         a, _, c = name.partition("."); src = new[a][c] if c else new[a]

@@ -55,6 +55,7 @@ After adding or changing an example, `node front/examples.mjs` redraws the list,
 | `py/charges.py`, `js/statics.js`, `js/lines.js` | Electric fields of electrodes and charge, their panels, and their field lines |
 | `py/moving.py`, `js/gaps.js` | Parts that move in the field that pulls on them, and the point where a gap snaps shut |
 | `py/contact.py`, `js/contact.js` | Parts that press on each other, slide and come apart |
+| `py/ties.py`, `js/ties.js`, `js/remote.js` | Reference points: how they are tied to a part, which ties can't work together, and their panels |
 | `py/yielding.py`, `js/metal.js`, `js/yields.js` | Metal that yields: the rule it follows, the strength curve from a data sheet, and its panels |
 | `py/life.py`, `js/lives.js`, `js/fatigue.js` | How often a part takes its load before it cracks: counting the swings, the strength curve of a material, and its panels |
 | `py/march.py`, `js/time.js`, `js/clock.js` | Steps through time, how a load varies, and the time bar |
@@ -66,7 +67,11 @@ After adding or changing an example, `node front/examples.mjs` redraws the list,
 
 ## How far to trust it
 
-Every result lists the kinds of problem in your model and how well each has been tested. *How accurate is this?* opens a page with the figures, what they were compared with, and where they are less sure. In short: the solver answers the problem you set up closely, most often within 1%, and the way a real part is simplified costs more than that. Nearly all tests compare with theory or with other programs, not with measurements. Never rely on this app alone where a failure could hurt someone.
+Every result lists the kinds of problem in your model and how well each has been tested. *How accurate is this?* opens a page with the figures, what they were compared with, and where they are less sure. In short: the solver answers the problem you set up closely, most often within 1%, and the way a real part is simplified costs more than that. Nearly all tests compare with theory or with other programs, not with measurements.
+
+Physics that work together are tested less than physics on their own. Published answers were met for warm air that moves in a closed box and for smooth flow that warms up in a pipe (both within 1.5%), and for a strip of two metals that bends with heat (1%). Turbulent flow in a heated pipe is within 8% of the usual handbook formula. Other pairs, such as a current that heats its own metal or pressure that stretches a pipe, were checked by hand calculation. Three or more at once were only checked for balance: the heat and the forces that go in come out again. A part that moves doesn't change the flow around it.
+
+Never rely on this app alone where a failure could hurt someone.
 
 ## Bring in a drawing
 
@@ -186,6 +191,33 @@ Checked against textbook answers: cylinders and a ball pressed on a flat (highes
 
 It does not cover natural frequencies, buckling, parts that swing with their own mass, bending plates or beams. Each part needs a support, or contact and friction that hold it. A gap that closes doesn't let more heat or current through, and with contact the pull of a magnet or a voltage keeps to the shape as drawn.
 
+## Reference points
+
+A reference point stands for something you don't draw: a motor on a bracket, a pin, a long arm, a weight. It can sit anywhere, on the part or in open space. In **Set up**, select an edge, a corner or a point and choose **Reference point**, then drag it to where it belongs or type its place. Then give it what it needs:
+
+- **Loads**: a force and a turning moment, also ones that change over time.
+- **Supports**: hold it, move it by a set amount, or put it on a spring, for each direction and for turning.
+- **Mass**: its weight pulls with gravity, and it slows down frequencies and movement over time.
+
+There are two ways to tie it to the part:
+
+- **Spread** shares the load over the edge. The edge can still bend, stretch and grow with warmth. This is the usual choice.
+- **Stiff** makes everything it is tied to move as one rigid piece, as if welded to a thick block.
+
+Some ties can't work together, or leave the solver without an answer. The app then stops before solving, marks the spot, says why, and offers a way out where there is one:
+
+- two stiff ties that share an edge, or only a corner;
+- a stiff tie on something that a support already holds, unless the point is held the same way, as on a mirror line;
+- a tie on an edge that is part of a contact;
+- two points, or a point and a support, that hold the same edge twice;
+- a point that isn't tied to anything, or a spread tie to a single point that would have to pass on a turn.
+
+Points can't be tied to other points, so they never form a loop. Several spread ties on one edge are fine: their loads add up.
+
+They work with large movements, contact, metal that yields, fatigue, frequencies and buckling, change over time, gaps that close, and with stress from heat and flow. In round parts a point sits on the axis and takes loads along it. Plates that bend out of the page and beams don't have them. The CalculiX export includes them.
+
+Checked against textbook answers: beams held, turned and pushed by points, an arm bent into three quarters of a circle, a mass on an arm, a column with its weight above its end, a pendulum that swings far, a weight dropped on a spring. They come within 0.6%. Ten set-ups with both kinds of tie were solved in CalculiX as well, node by node: movements agree within 0.02% and the highest stress within 0.2%. A stiff tie with large movements could not be compared there, because CalculiX doesn't finish; that case is covered by the exact answers.
+
 ## Metal that yields
 
 Switch on *Metal can yield* in Set up when a part is loaded past its yield strength. It then stretches for good, hardens as it does, and passes the load on to its neighbours. Choose what the load does:
@@ -261,6 +293,8 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `python3 test/contact.py` | Parts that touch: textbook answers, the same problem set up in other forms, snap hooks made at random. Add part of a test's name to run only that |
 | `python3 test/lumps.py 0 60` | Random parts that touch. Give the first and last number, and `kinds`, `lumps` or `rounded` to run only those |
 | `python3 test/yielding.py` | Metal that yields: pull tests, bending and springback, limit loads, cycles, heat, contact, swinging, hardness. Add part of a test's name to run only that |
+| `python3 test/remote.py` | Reference points: textbook answers, large movements, frequencies and buckling, over time, with contact, yielding and fatigue, and CalculiX node by node (needs `ccx`). Add `hand`, `turned`, `swings`, `messages`, `mixed`, `fatigue` or `other` to run only that |
+| `node test/remote.mjs` | Reference points in the app: ties that can't work together, and the way from a click to a result with mouse and touch. Add `rules`, `mouse` or `touch` to run only that |
 | `node test/metal.mjs` | Strength curves from data sheets, formulas in time, and yielding in the app with mouse and touch. Add `curves`, `time` or `app` to run only that |
 | `python3 test/life.py` | Fatigue: counting swings, lives worked out by hand, and 419 lives measured on strips with holes and notches. Add `rain`, `hand`, `holes`, `notches` or `ways` to run only that |
 | `node test/front.mjs` | The front page with mouse and touch, on other screens and without a graphics card, its links into the app, and use without a connection. Add `mouse`, `touch`, `plain`, `links` or `offline` to run only that |

@@ -11,6 +11,7 @@ Object.assign(I, {
   dim: '<path d="M4 5v14M20 5v14M4.5 12h15"/><path d="M4.5 12 8 10.300v3.400ZM19.5 12 16 10.300v3.400Z" fill="currentColor"/>',
   origin: '<circle cx="12" cy="12" r="6"/><path d="M12 12V6a6 6 0 0 1 6 6ZM12 12v6a6 6 0 0 1-6-6Z" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
   point: '<path d="M12 3v6M12 15v6M3 12h6M15 12h6"/><circle cx="12" cy="12" r="3"/>',
+  aim: '<circle cx="12" cy="12" r="6"/><path d="M12 2v20M2 12h20"/>',
   way: '<path d="M2 12h17"/><path d="M22 12 14 8.500v7Z" fill="currentColor" stroke="none"/>',
   fillet: '<path d="M4 20V13A9 9 0 0 1 13 4h7"/><path d="M4 9.500V4h5.5" stroke-dasharray="1.5 2"/>',
   structure: '<path d="M12 2v8M9.5 7 12 10.2 14.5 7"/><path d="M12 11 6 19h12Z"/><path d="M4 19h16M6 22l2-3M11 22l2-3M16 22l2-3"/>',

@@ -207,9 +207,9 @@ class Metal:
     # ---- the past
     def commit(self):
         self.look(self.vec); p0, p1 = self.past[1], self.new[1]; self.led = self.st[3].copy(), p1 > p0; self.work += self.law.soaked(p0, p1, self.past[2], self.st[3], self.m[2]); self.flowing = bool((p1 > p0).any()); self.past = tuple(q.copy() for q in self.new); self.ez = self.ez1.copy(); self.seen = None; return float((p1 - p0).max(initial=0))
-    def keep(self): return [q.astype(np.float32) for q in (*self.past, self.ez, self.work)] + [None if self.T is None else self.T.vec.FV().NumPy().copy(), None if self.f0 is None else self.f0.copy(), None if self.bc0 is None else self.bc0.copy(), self.r.press.Get(), self.hold]
+    def keep(self): return [q.astype(np.float32) for q in (*self.past, self.ez, self.work)] + [None if self.T is None else self.T.vec.FV().NumPy().copy(), None if self.f0 is None else self.f0.copy(), None if self.bc0 is None else self.bc0.copy(), self.r.press.Get(), self.hold, self.r.ties.grasp() if self.r.ties else None]
     def recall(self, k):
-        *p, T, f, b, on, self.hold = k; self.led = None; self.r.press.Set(on); a, p, b_, z, w = (q.astype(float) for q in p); self.past = (a, p, b_); self.ez, self.work, self.f0, self.bc0 = z, w, f, b; self.seen = None
+        *p, T, f, b, on, self.hold, grasp = k; grasp and self.r.ties.regrasp(grasp); self.led = None; self.r.press.Set(on); a, p, b_, z, w = (q.astype(float) for q in p); self.past = (a, p, b_); self.ez, self.work, self.f0, self.bc0 = z, w, f, b; self.seen = None
         if T is not None: self.T.vec.FV().NumPy()[:] = T; self.warm = T.copy(); self.props()
     def peek(self):      # what it would be if this movement were final
         own = self.past, self.ez, self.work.copy(), self.flowing, self.led; self.commit(); k = self.keep(); self.past, self.ez, self.work, self.flowing, self.led = own; self.seen = None; return k
@@ -234,9 +234,10 @@ class Metal:
     def forget(self):
         self.r.press.Set(0.0)
         for q in (*self.past, self.ez, self.work): q[:] = 0
-        self.flowing = False; self.led = None; self.peak = 0.0; self.f0 = np.zeros(self.n); self.bc0 = np.zeros(self.n); self.hold = [0.0] * len(self.r.held); self.seen = None
+        self.flowing = False; self.led = None; self.peak = 0.0; self.f0 = np.zeros(self.n); self.bc0 = np.zeros(self.n); self.hold = self.none(); self.seen = None
         if self.T is not None: self.warm = self.cold.copy(); self.mix(0.0)
-    def aim(self): self.push0 = self.r.press.Get(); num = self.r.clock.value if self.r.clock else float; self.hold0 = list(self.hold); self.goal = [self.share * num(q[6]) for q in self.r.held]      # where the held points go next
+    def none(self): return [0.0] * (len(self.r.held) + (9 * len(self.r.ties.refs) if self.r.ties else 0))
+    def aim(self): self.push0 = self.r.press.Get(); num = self.r.clock.value if self.r.clock else float; self.hold0 = list(self.hold); self.goal = [self.share * num(q[6]) for q in self.r.held] + (self.r.ties.goals(self.share) if self.r.ties else [])      # where the held points go next
     def part(self, q): self.r.press.Set(self.push0 + q * (self.share - self.push0)); self.hold = [a + q * (b - a) for a, b in zip(self.hold0, self.goal)]; self.mix(q)      # this far on the way from the last moment to the next
     def there(self):
         if self.T is not None: self.warm = self.T.vec.FV().NumPy().copy()
@@ -300,7 +301,7 @@ class Metal:
                 continue
             z = self.strayed() / self.fuss if self.fuss and start else 0.0
             if z > 1 and to - lv > .02: self.vec[:] = keep; self.seen = None; st = (to - lv) * max(.9 / z, .15); continue
-            st = min((to - lv if z else st) * (max(.5, min(2, .9 / max(z, .01))) if z else 2 if n < 7 else 1), self.most if not start else 1.0); self.commit(); lv = to; self.along and self.along(lv); r.meta["flown"] = r.meta.get("flown", 0) + 1
+            st = min((to - lv if z else st) * (max(.5, min(2, .9 / max(z, .01))) if z else 2 if n < 7 else 1), self.most if not start else 1.0); self.commit(); lv = to; r.ties and r.ties.keep(self.vec); self.along and self.along(lv); r.meta["flown"] = r.meta.get("flown", 0) + 1
         self.f0, self.bc0 = fv.copy(), bc.copy(); self.there()
     most = .1; along = None      # along: told how far it got after every small step
     def first(self, fv, bc):
@@ -316,13 +317,13 @@ class Metal:
         def left(): self.Apply(self.gf.vec, res); q = res.FV().NumPy() - f; self.grips(None, q); return q
         q = left(); r.tick("assemble", t); n_f = float(np.linalg.norm(f)); last = np.inf
         for it in range(1 if once else 25):
-            self.peak = max(self.peak, self.effort); scale = max(self.effort, n_f, .01 * self.peak, 1e9 * self.dust, 1e-300); err = float(np.linalg.norm(q[S.idx])) / scale
+            self.peak = max(self.peak, self.effort); scale = max(self.effort, n_f, .01 * self.peak, 1e9 * self.dust, 1e-300); err = float(np.linalg.norm(S.felt(q))) / scale
             if not push and it and (err < 1e-9 or err < 1e-6 and size < 1e-9 or err < 1e-7 and err > .3 * last): return it
-            last = err; t = time.time(); same = self.stiff is not None and not self.big and not self.warmE and not self.stiff and not (self.new[1] > self.past[1]).any() and engine.DirectSolver.last is S
+            push = push or bool(r.ties) and r.ties.far(vec); last = err; t = time.time(); same = self.stiff is not None and not self.big and not self.warmE and not self.stiff and not (self.new[1] > self.past[1]).any() and engine.DirectSolver.last is S
             if not same: self.AssembleLinearization(self.gf.vec); self.grips(self.a.mat, np.zeros(self.n)); self.stiff = self.flows
             rhs = q
-            if push: self.t1.FV().NumPy()[:] = step; self.t2.data = self.a.mat * self.t1; rhs = q + self.t2.FV().NumPy()
-            r.tick("assemble", t); t = time.time(); d = S.again(rhs) if same else S.solve(self.a.mat, rhs); r.tick("linear solve", t); t = time.time(); r.steps += 1; step[S.idx] = -d; size = float(np.abs(d).max(initial=0)) / max(float(np.abs(vec).max()), 1e-300)
+            if push: self.t1.FV().NumPy()[:] = step; self.t2.data = self.a.mat * self.t1; rhs = q + self.t2.FV().NumPy() + (r.ties.shoved(step) if r.ties else 0)
+            r.tick("assemble", t); t = time.time(); d = S.again(rhs, True) if same else S.solve(self.a.mat, rhs); r.tick("linear solve", t); t = time.time(); r.steps += 1; step[S.idx] = -d; size = float(np.abs(d).max(initial=0)) / max(float(np.abs(vec).max()), 1e-300)
             if not np.isfinite(d).all() or float(np.abs(step).max()) > 1e3 * max(self.size, 1e-9): raise FloatingPointError
             base = vec.copy(); at = float(step[S.idx] @ q[S.idx]); k = 1.0; vec[:] = base + step
             if once: return 1
@@ -344,7 +345,7 @@ class Metal:
         raise FloatingPointError
     def wire(self, a, free, S, held, grips, warmE):
         """The rest of the structure: what stays elastic, what is held, and the solver."""
-        self.a, self.free, self.eq, self.held, self.warmE = a, free, S, held, warmE; self.grips = lambda m, q: grips(m, q, 1.0); self.res, self.t1, self.t2 = (self.gf.vec.CreateVector() for _ in range(3)); self.stiff = None; self.hold = [0.0] * len(self.r.held); self.size = MM * float(np.abs(np.array([p for s in self.r.job["segs"] for p in s["pts"]])).max()); self.forget(); return self
+        self.a, self.free, self.eq, self.held, self.warmE = a, free, S, held, warmE; self.grips = lambda m, q: grips(m, q, 1.0); self.res, self.t1, self.t2 = (self.gf.vec.CreateVector() for _ in range(3)); self.stiff = None; self.hold = self.none(); self.size = MM * float(np.abs(np.array([p for s in self.r.job["segs"] for p in s["pts"]])).max()); self.forget(); return self
 
 
 def slowly(r, times, ready):
@@ -364,21 +365,27 @@ def slowly(r, times, ready):
 def letgo(r, F):
     """The load comes off again. Edges that were moved are let go: what held them there turns into a force that fades. Only where nothing else
     holds the part, such as a loose tool, they move back to where they began. Returns those forces and the contact to go on with."""
-    M, q, C, U = r.metal, r.solid, r.contact, r.supports; V = q["V"]; h = V.ndof // 2; bc = q["held"](); size = max(float(np.abs(bc).max(initial=0)), 1e-300); at = lambda es, k: np.flatnonzero(np.array(list(V.GetDofs(r.bnd(es))), bool)[k * h:(k + 1) * h]) + k * h
+    M, q, C, U = r.metal, r.solid, r.contact, r.supports; M.look(M.vec); M.Apply(M.gf.vec, M.res); left = M.res.FV().NumPy() - F
+    if C: left = left - C.push(C.look(M.vec, 1.0))
+    pins = r.ties.refs if r.ties else []; far = M.hold[len(r.held):]; aim = {(i, j) for i, p in enumerate(pins) for j in range(3) if p.on[j] and abs(far[9 * i + 3 + j]) > 1e-12 * (M.size if j < 2 else 1)}; ask = set(aim); aim and r.ties.note(M.vec, left, far)
+    V = q["V"]; h = V.ndof // 2; bc = q["held"](); size = max(float(np.abs(bc).max(initial=0)), 1e-300); at = lambda es, k: np.flatnonzero(np.array(list(V.GetDofs(r.bnd(es))), bool)[k * h:(k + 1) * h]) + k * h
     go = [(k, es) for k, es in U["moved"] if es and np.abs(bc[at(es, k)]).max(initial=0) > 1e-9 * size]; pts = [i for i, p in enumerate(r.held) if abs(M.hold[i]) > 1e-12 * M.size]; keep = r.held
-    while go or pts:
+    while go or pts or aim:
+        for i, j in ask: pins[i].on[j] = (i, j) not in aim
         stay = [set(s).union(*(es for k, es in U["moved"] if k == i and (k, es) not in go)) for i, s in enumerate(U["still"])]; W = VectorH1(r.mesh, order=2, definedon=q["D"], dirichletx="|".join(sorted(stay[0])) or "__none__", dirichlety="|".join(sorted(stay[1])) or "__none__"); free = np.array(list(W.FreeDofs()), bool)
+        if r.ties: free[r.ties.own] = True
         r.held = [p if i not in pts else (*p[:5], 0.0, p[6]) for i, p in enumerate(keep)]; was = r.held; r.held = [p for p in was if p[5]]; loose = r.adrift(V, free, U["pen"]); r.held = was; bad = set()
         for I, _ in loose: bad |= set(I.tolist())
         if C: bad = {i for i in bad if C.unheld([(I, 1) for I, _ in loose]) is not None}
-        n = len(go) + len(pts); go = [(k, es) for k, es in go if not bad & set((at(es, k) - k * h).tolist())]; pts = [i for i in pts if not bad & set((keep[i][3] - keep[i][2] * h).tolist())]
-        if len(go) + len(pts) == n: break
-    else: r.held = keep; return 0.0, C
-    M.look(M.vec); res = M.res; M.Apply(M.gf.vec, res); left = res.FV().NumPy() - F
-    if C: left = left - C.push(C.look(M.vec, 1.0))
+        n = len(go) + len(pts) + len(aim); aim = {(i, j) for i, j in aim if not bad & set(pins[i].n.tolist())}; go = [(k, es) for k, es in go if not bad & set((at(es, k) - k * h).tolist())]; pts = [i for i in pts if not bad & set((keep[i][3] - keep[i][2] * h).tolist())]
+        if len(go) + len(pts) + len(aim) == n: break
+    else:
+        for i, j in ask: pins[i].on[j] = True
+        r.held = keep; return 0.0, C
     f = np.where(free & ~M.free, left, 0.0)
     for i in pts: _, _, _, n_, s_, K, _ = keep[i]; f[n_] -= K * float(s_ @ M.vec[n_] - M.hold[i]) * s_
-    S = engine.DirectSolver(np.flatnonzero(free), M.eq.xy); M.free, M.eq, M.stiff = free, S, None
+    for i, j in aim: p = pins[i]; p.more[j] = p.lam[j]; f[p.d] += p.J0[j] * p.lam[j]
+    S = engine.DirectSolver(np.flatnonzero(free), M.eq.xy, r.ties); M.free, M.eq, M.stiff = free, S, None
     if C: new = U["grow"](free, S, [I for I, _ in loose]); new.recall(C.keep()); new.fv0, new.bc0, new.trend, new.adrift = C.fv0 + f, C.bc0, None, loose; r.contact = C = new
     M.f0 = M.f0 + f; return f, C
 

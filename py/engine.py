@@ -96,6 +96,7 @@ def nested_dissection(G, xy, leaf=60):
     return out
 
 
+ROUGH = 1e-4     # forces that may be left over, against the load, where that is all double precision can give: a very stiff part that a soft one carries far
 COARSER = 2.5    # mesh size ratio of the coarse start
 FAST = None      # the compiled multicore solver of native/mf.c, when the host has one (js/linear.js in the app, test/fast.py in tests)
 
@@ -108,54 +109,65 @@ class DirectSolver:
     still = None      # for a solution, what is small enough to be nothing in each equation: near the end of a search only rounding is left of the right-hand side
     also = None      # stored values that will soon count, though they are zero now
     last_ones = slice(0, 0)      # unknowns with next to nothing on the diagonal, better left for the end
-    def __init__(self, idx, xy): self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.used, self.slow = idx, xy, None, 0.0, 0, None, None, None, FAST is None; self.missed = 3 * self.slow
+    def __init__(self, idx, xy, ties=None):
+        self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.used, self.slow = idx, xy, None, 0.0, 0, None, None, None, FAST is None; self.missed = 3 * self.slow
+        self.at, self.xy_, self.fold = idx, xy, None      # at: the unknowns that are solved for. With reference points some of idx follow from others
+        if ties and ties.alive(): import ties as t; self.fold = t.Fold(ties, self)
+    def felt(self, rhs): return self.fold.felt(rhs) if self.fold else rhs[self.idx]      # what is left over in each equation that is solved
 
     def pattern(self, v, c, r):
         """Which stored values matter: free rows and columns, and only where the entry or its mirror image is not zero."""
-        m = len(self.idx); at = np.full(len(r) - 1, -1, np.int32); at[self.idx] = np.arange(m, dtype=np.int32)
+        m = len(self.at); at = np.full(len(r) - 1, -1, np.int32); at[self.at] = np.arange(m, dtype=np.int32)
         row = np.repeat(at, np.diff(r)); pos = np.flatnonzero((row >= 0) & (at[c] >= 0)); i, j = row[pos], at[c[pos]]
         count = lambda k: np.r_[0, np.cumsum(np.bincount(k, minlength=m))].astype(np.int32); ptr = count(i)
         twin = np.empty(len(j), np.int32); j = j.astype(np.int32)
         if FAST.mirror(m, ptr, j, twin) < 0: return False      # needs a symmetric pattern
         nz = v[pos] != 0; keep = nz | nz[twin] | (i == j)
         if self.used is not None and len(self.used) == len(keep): keep |= self.used      # a mesh that moves fills in what was zero by chance: what counted once keeps counting
-        if self.also is not None: keep |= self.also[pos]
+        if self.also is not None: keep |= (self.fold.also() if self.fold else self.also)[pos]
         self.used = keep; self.pos, self.gone = pos[keep], pos[~keep]; i, j = i[keep], j[keep]
-        late = np.ones(m, np.uint8); d = i == j; late[i[d & (v[self.pos] != 0)]] = 0; late[self.last_ones] = 1; xy = self.xy[self.idx].astype(float)
+        late = np.ones(m, np.uint8); d = i == j; late[i[d & (v[self.pos] != 0)]] = 0; late[self.late_ if self.fold else self.last_ones] = 1; xy = self.xy_[self.at].astype(float)
         return FAST.pattern(m, count(i), j, xy[:, 0].copy(), xy[:, 1].copy(), late) >= 0
 
     def fast(self, mat, rhs):
-        v, c, r = (np.asarray(a) for a in mat.CSR()); b = np.ascontiguousarray(rhs[self.idx], dtype=float)
+        v, c, r = (np.asarray(a) for a in mat.CSR()); b = np.ascontiguousarray(rhs[self.at], dtype=float)
         if not np.isfinite(b).all(): raise FloatingPointError("not finite")
         if self.pos is None or DirectSolver.last is not self or v[self.gone].any():      # there is one compiled solver, shared by all
             if not self.pattern(v, c, r.astype(np.intp)): return None
         val = v[self.pos]; x = np.empty(len(b))
         if not np.isfinite(val).all(): raise FloatingPointError("not finite")
         DirectSolver.last = self; res = FAST.solve(val, b, x)          # relative residual of the scaled system, recomputed from the matrix itself
+        self.rough = False
         if not 0 <= res < 1e-7:
-            if self.still is None or not np.isfinite(x).all(): return None
-            full = np.zeros(len(r) - 1); full[self.idx] = x; row = np.repeat(np.arange(len(r) - 1), np.diff(r)); part = v * full[c]; left = b - np.bincount(row, part, len(r) - 1)[self.idx]
-            if not (np.abs(left) <= self.still(x) + 3e-14 * np.bincount(row, np.abs(part), len(r) - 1)[self.idx]).all(): return None      # what is left may be as large as the rounding in the terms it is the difference of
-            res = 0.0
+            if self.still is None and not 0 <= res < ROUGH or not np.isfinite(x).all(): return None
+            full = np.zeros(len(r) - 1); full[self.at] = x; row = np.repeat(np.arange(len(r) - 1), np.diff(r.astype(np.intp))); part = v * full[c]; left = b - np.bincount(row, part, len(r) - 1)[self.at]
+            if not (np.abs(left) <= ((self.fold or self).still(x) if self.still else 0) + 3e-14 * np.bincount(row, np.abs(part), len(r) - 1)[self.at]).all(): return None      # what is left may be as large as the rounding in the terms it is the difference of
+            res = 0.0; self.rough = True
         self.worst = max(self.worst, res); self.fill = int(FAST.fill()); return x
 
-    def again(self, rhs):      # another right-hand side for the matrix solved last
-        b = np.ascontiguousarray(rhs[self.idx], dtype=float)
+    def again(self, rhs, step=False):      # another right-hand side for the matrix solved last. step: the next one on the way to a balance
+        if self.fold: return self.fold.out(self.again_(self.fold.next(rhs, step)), step)
+        return self.again_(rhs)
+    def again_(self, rhs):
+        b = np.ascontiguousarray(rhs[self.at], dtype=float)
         if self.slow: return self.redo(b)
         if DirectSolver.last is not self: raise RuntimeError("the solver has moved on to other equations")
         x = np.empty(len(b)); res = FAST.again(b, x)
-        if not 0 <= res < 1e-7: raise EngineError("singular", "The equations have no unique solution. Something is not held or not connected.")
+        if not 0 <= res < (ROUGH if self.rough else 1e-7): raise EngineError("singular", "The equations have no unique solution. Something is not held or not connected.")
         return x
 
-    def solve(self, mat, rhs):
+    def solve(self, mat, rhs, step=True):
+        if self.fold: return self.fold.out(self.solve_(*self.fold.into(mat, rhs, step)), step)
+        return self.solve_(mat, rhs)
+    def solve_(self, mat, rhs):
         if self.missed < 3:      # missing once may be bad luck
             x = self.fast(mat, rhs); self.slow = x is None; self.missed = self.missed + 1 if self.slow else 0
             if not self.slow: return x
         try: import scipy.sparse as sp, scipy.sparse.linalg as sla
         except ImportError: raise EngineError("scipy", "The solver needs one more part.")      # the app loads it and solves again
         v, c, r = mat.CSR(); n = mat.height      # borrowed views: copied by the slicing below
-        A = sp.csr_matrix((np.asarray(v), np.asarray(c), np.asarray(r).astype(np.int64)), shape=(n, n))[self.idx][:, self.idx]
-        b = rhs[self.idx]
+        A = sp.csr_matrix((np.asarray(v), np.asarray(c), np.asarray(r).astype(np.int64)), shape=(n, n))[self.at][:, self.at]
+        b = rhs[self.at]
         if not np.isfinite(A.data).all() or not np.isfinite(b).all(): raise FloatingPointError("not finite")
         dr = np.ones(len(b)); dc = np.ones(len(b)); m = len(b); av = np.abs(A.data); ip = A.indptr; col = A.indices; row = np.repeat(np.arange(m), np.diff(ip))
         ne_ = np.diff(ip) > 0
@@ -164,7 +176,7 @@ class DirectSolver:
             rs = 1 / np.sqrt(np.maximum(rs, 1e-300)); cs = 1 / np.sqrt(np.maximum(cs, 1e-300)); av *= rs[row] * cs[col]; dr *= rs; dc *= cs
         B = sp.csr_matrix((A.data * dr[row] * dc[col], col, ip), shape=(m, m))
         if self.perm is None:
-            G = (abs(B) + abs(B.T)).tocsr(); self.perm = nested_dissection(G, self.xy[self.idx])
+            G = (abs(B) + abs(B.T)).tocsr(); self.perm = nested_dissection(G, self.xy_[self.at])
         q = self.perm; C = B[q][:, q].tocsc(); g = (dr * b)[q]
         # Pressure rows have no diagonal. A tiny shift lets us pivot on the diagonal and keep our ordering;
         # refinement against the unshifted matrix removes its effect. Full pivoting is the fallback.
@@ -179,7 +191,7 @@ class DirectSolver:
                 if ne <= 1e-13 * np.linalg.norm(g) or not ne < 0.5 * last: break
                 y += lu.solve(e); last = ne
             res = np.linalg.norm(g - C @ y) / max(np.linalg.norm(g), 1e-300)
-            if np.isfinite(res) and (res < 1e-7 or self.still is not None and (np.abs((g - C @ y) / dr[q]) <= self.still((dc * np.r_[y][np.argsort(q)]))[q] + 3e-14 * (abs(C) @ np.abs(y)) / dr[q]).all()):
+            if np.isfinite(res) and (res < 1e-7 or (self.still is not None or res < ROUGH) and (np.abs((g - C @ y) / dr[q]) <= ((self.fold or self).still((dc * np.r_[y][np.argsort(q)]))[q] if self.still else 0) + 3e-14 * (abs(C) @ np.abs(y)) / dr[q]).all()):
                 self.worst = max(self.worst, res); self.fill = int(lu.nnz)
                 def redo(b):
                     g = (dr * b)[q]; y = lu.solve(g)
@@ -213,6 +225,8 @@ def build_mesh(job, scale=1.0):
         if d.get("h"): geo.SetDomainMaxH(i, min(h, d["h"] * MM * scale))
     for b in job["bcs"]:      # small triangles where a single point is pushed or held
         for p in b.get("points", []): fine.RestrictH(p[0] * MM, p[1] * MM, 0, h / 8)
+    for q in job.get("refs") or []:
+        for p in q.get("points") or []: fine.RestrictH(p[0] * MM, p[1] * MM, 0, h / 8)
     big = h
     if sp:
         big = sp["R1"] * MM * min(.6, .4 * max(1.0, scale)) * (.5 if job["physics"].get("static") else 1)      # charge on a part is felt much further out than a coil
@@ -864,8 +878,15 @@ class Run:
             m = t(float(q[0]), float(q[1])); q = q + np.linalg.solve(np.array(m.jacobi).reshape(2, 2), X - np.array(m.point).reshape(-1)[:2])
         q = np.clip(q, 0, 1); q = q / max(1.0, q.sum()); W = V if V.type == "h1ho" else V.components[0]; return np.array(W.GetDofNrs(ei)), np.array(W.GetFE(ei).CalcShape(float(q[0]), float(q[1])))
 
+    def corners(self):
+        """The corners of the triangles of solid parts: their numbers and where they are."""
+        if getattr(self, "_corn", (None,))[0] is not self.mesh or self._corn[1] != self.mesh.nv: k = np.unique(np.array([[v.nr for v in e.vertices] for e in self.mesh.Elements(VOL) if e.mat in self.solids])); self._corn = (self.mesh, self.mesh.nv, k, np.array([self.mesh.vertices[int(i)].point[:2] for i in k]))
+        return self._corn[2:]
+
     def solve_structure(self):
+        self.ties = None
         if not self.on["structure"]: return
+        if self.job.get("refs") and (self.beam or self.plate): raise EngineError("ref", "Reference points work in the page: for plates pulled in their plane, long parts and round parts.")
         if self.beam: return self.solve_beam()
         if self.plate: import plates; return plates.Plate(self).solve()
         self._own = self.contact = None
@@ -893,6 +914,7 @@ class Run:
                 n_, s_ = self.at_point(p, V); K = 1e5 * self.maxprop("E") * (2 * math.pi * max(abs(p[0]) * MM, self.tolp * MM * 1e3) if self.axi else self.job["thickness"] * MM)
                 for k, g_ in enumerate((0.0, 0.0) if b["kind"] == "fixed" else (b.get("ux"), b.get("uy"))):
                     if g_ is not None: self.held.append((b["id"], p, k, n_ + k * h_, s_, K, (["*", self.expr_at(g_, p), MM] if uses(g_, "t") else self.number(g_, p) * MM) if b["kind"] == "displacement" else 0.0))
+        if self.job.get("refs"): import ties; self.ties = ties.Ties(self, V, free)
         adrift = self.adrift(V, free, pen); touch = bool(self.job.get("contacts")); loose = next((q[1] for q in adrift), None)
         import yielding; flows = yielding.wanted(self); metal = self.metal = yielding.Metal(self, V, gf, flows, T) if flows else None
         if metal and T is not None: T = metal.T      # everything warms up at the same pace
@@ -939,13 +961,13 @@ class Run:
             if self.job["physics"].get("weight") and any(g): q += rho * (g[0] * v[0] + g[1] * v[1]) * w * dx(definedon=D)
         if om and self.axi: f += rho * self.expr(om) * self.expr(om) * x * v[0] * w * dx(definedon=D)
         def loads(more=True, fields=True):
-            f.Assemble(); fv = f.vec.FV().NumPy().copy() + pushes()
+            f.Assemble(); fv = f.vec.FV().NumPy().copy() + pushes() + (self.ties.loads() if self.ties else 0)
             if not more: return fv
             if self.on["flow"]: fv += self.fluid_load()
             with self.bent():
                 for q in (self.mag, self.est) if fields else (): fv += q.load(V) if q else 0
             return fv
-        vec = gf.vec.FV().NumPy(); one = H1(mesh, order=2, definedon=D); xy1 = dof_xy(one); given = [self.given(k) for k in ("ux", "uy")]; S = DirectSolver(np.flatnonzero(free), np.vstack([xy1, xy1]))
+        vec = gf.vec.FV().NumPy(); one = H1(mesh, order=2, definedon=D); xy1 = dof_xy(one); given = [self.given(k) for k in ("ux", "uy")]; S = DirectSolver(np.flatnonzero(free), np.vstack([xy1, xy1]), self.ties)
         def held():      # movements that are set
             return np.concatenate([self.put(one, q) for q in given]) * (metal.share if metal else 1.0)
         warmE = self.warm_stiff()
@@ -958,7 +980,7 @@ class Run:
             if loose and (not self.clock.inertia or self.clock.settled.get("structure")): raise loose      # with mass of its own a part may move off freely
             self.loaded = True; self.meta["dofsS"] = int(free.sum()); self.tick("setup", t); self.solid = dict(a=a, V=V, free=free, vec=vec, gf=gf, S=S, loads=loads, settle=settle, finish=finish, held=held, grips=grips, own=own, adrift=bool(loose), warmE=warmE, big=big, D=D, w=w)
         else:
-            import moving; follows = moving.wanted(self); fv = loads(); self.loaded = bool(np.abs(fv).any() or self.bcs("displacement") or T is not None)
+            import moving; follows = moving.wanted(self); fv = loads(); self.loaded = bool(np.abs(fv).any() or self.bcs("displacement") or T is not None or self.ties and any(g is not None for q in self.ties.refs for g in q.set))
             if loose:      # a part that floats freely can still vibrate
                 if self.loaded or not (self.job.get("modes") or {}).get("freq"): raise loose
                 self.floating = True
@@ -975,8 +997,9 @@ class Run:
 
     def carried(self):
         """The loads as they act on the shape by now: a pressure has turned with its edge."""
-        if self.plate or not self.turn: return self.loadvec
-        gf = self.G["d"]; q = gf.vec.CreateVector(); self.turn.Apply(gf.vec, q); return self.loadvec - q.FV().NumPy()
+        lead = self.ties.turned(self.G["d"].vec.FV().NumPy()) if self.ties and self.ties.big else 0      # and so has the lever arm of a load on a reference point
+        if self.plate or not self.turn: return self.loadvec + lead
+        gf = self.G["d"]; q = gf.vec.CreateVector(); self.turn.Apply(gf.vec, q); return self.loadvec - q.FV().NumPy() + lead
     def finer(self, mark):
         self.log(f"refining {int(mark.sum())} of {len(mark)} triangles")
         for e, m in zip(self.mesh.Elements(VOL), mark): self.mesh.SetRefinementFlag(ElementId(e), bool(m))
@@ -994,9 +1017,14 @@ class Run:
                 if m is not None:
                     for i_, a_ in zip(n_, s_):
                         for j_, b_ in zip(n_, s_): m[int(i_), int(j_)] = m[int(i_), int(j_)] + K * a_ * b_
+            if pins: pins.grips(m, r, tgt, vec, now())
+        pins = self.ties if dims == 2 else None; now = lambda: self.metal.hold[len(self.held):] if self.metal else None
         def finish(fv):
             a.Apply(gf.vec, res); self.reaction = res.FV().NumPy() - fv; self.grip = {}
-            if not self.floating and not getattr(self, "between", False): q = self.reaction.copy(); grips(None, q); self.odds.append((float(np.linalg.norm(q[S.idx])), float(max(np.linalg.norm(self.reaction), np.linalg.norm(fv), self.within())))); most = 1e-3 * max(b for _, b in self.odds); self.meta["left"] = max(a / max(b, most) for a, b in self.odds)      # forces that nothing answers: none, if the shape is right
+            if pins: self.pinned = pins.note(vec, self.reaction, now())
+            if not self.floating and not getattr(self, "between", False): q = self.reaction - (pins.hands(now()) if pins and self.metal else 0); grips(None, q); self.odds.append((float(np.linalg.norm(S.felt(q))), float(max(np.linalg.norm(self.reaction), np.linalg.norm(fv), self.within())))); most = 1e-3 * max(b for _, b in self.odds); self.meta["left"] = max(a / max(b, most) for a, b in self.odds)      # forces that nothing answers: none, if the shape is right
+            self.raw = self.reaction
+            if pins: self.reaction = self.reaction - pins.through(vec, self.reaction)
             for (id_, p, k, n_, s_, K, g_), want in zip(self.held, self.metal.hold if self.metal else [None] * len(self.held)): self.grip.setdefault(id_, [0.0] * dims)[k] -= K * float(s_ @ vec[n_] - (num(g_) if want is None else want))
         def brake(r, d, load, tgt):
             """How much of a step to take. A thin sheet is soft until it stretches, so the first guess can be millions of times too far. What is left
@@ -1008,6 +1036,7 @@ class Run:
             back = left(-1.0); vec[S.idx] = base; z = np.roots([(one - back) / 2 + c, (one + back) / 2 - c, -c, c]); z = z.real[(abs(z.imag) < 1e-9 * abs(z)) & (z.real > 0)]; return float(min(z.min(), 4.0)) if len(z) else 1.0
         def settle(fv, start=0.0):
             """The shape that carries these loads. start: how much of them the present shape already carries."""
+            if pins and not start: pins.rest()
             hist = []; lv = 0.0; fold = False; st = 1.0 if not big or start or line else 0.5; good = vec.copy(); bcv = held(); keep = self.clock and not big and not warmE and self.stiff is not None and DirectSolver.last is S
             while lv < 1:
                 tgt = min(1, lv + st); self.press.Set(1.0 if start else tgt); vec[~free] = bcv[~free] * (tgt if big and not start else 1)
@@ -1017,13 +1046,13 @@ class Run:
                         if not keep: a.AssembleLinearization(gf.vec)
                         self.tick("assemble", t); r = res.FV().NumPy() - fv * (1 if start else tgt)
                         if self.floating: break
-                        grips(None if keep else a.mat, r, 1 if start else tgt); t = time.time(); d = S.again(r) if keep else S.solve(a.mat, r); self.tick("linear solve", t); k = brake(r, d, fv * (1 if start else tgt), 1 if start else tgt) if line and big else 1.0; vec[S.idx] -= k * d; self.stiff = True
+                        grips(None if keep else a.mat, r, 1 if start else tgt); t = time.time(); d = S.again(r, True) if keep else S.solve(a.mat, r); self.tick("linear solve", t); k = brake(r, d, fv * (1 if start else tgt), 1 if start else tgt) if line and big and not (pins and pins.far(vec)) else 1.0; vec[S.idx] -= k * d; self.stiff = True
                         e = np.abs(d).max() / max(np.abs(vec).max(), 1e-30); hist.append(float(e))
                         if not np.isfinite(e): raise FloatingPointError
                         if not big or e < (1e-6 if line and k == 1 else 1e-9): break
                     else: raise FloatingPointError
                     if fold := self.folds(): raise FloatingPointError
-                    lv = tgt; good = vec.copy(); st *= 1.5
+                    lv = tgt; good = vec.copy(); st *= 1.5; pins and pins.keep(vec)
                 except (FloatingPointError, EngineError):
                     if not big: raise
                     vec[:] = good
@@ -1068,6 +1097,7 @@ class Run:
             if np.array_equal(lab, old): break
         used = np.unique(els)
         springs = self.edges_of("spring")
+        if self.ties: return self.ties.adrift(V, free, pen, lab, used)
         for c in np.unique(lab[used]):
             I = used[lab[used] == c]; P = pts[I]; o = P.mean(0); L = np.ptp(P, 0).max(); rows = []
             for d in (0, 1):
@@ -1289,6 +1319,10 @@ class Run:
             if not self.contact: raise EngineError("probe", "That quantity isn't being solved for.")
             return self.contact.measure(p["of"], q)
         if k == "whole": return {"value": self.whole(q, int(p.get("n") or 1))}
+        if k == "ref":
+            o = (getattr(self, "pinned", None) or {}).get(p["of"])
+            if not o: raise EngineError("probe", "That quantity isn't being solved for.")
+            return {"value": {"rux": o["move"][0], "ruy": o["move"][1], "rturn": o["move"][2], "rFx": o["held"][0] + o["spring"][0], "rFy": o["held"][1] + o["spring"][1], "rM": o["held"][2] + o["spring"][2]}[q]}
         if k == "point":
             if q not in self.F: raise EngineError("probe", "That quantity isn't being solved for.")
             X, Y = p["x"] * MM, p["y"] * MM; cf, regs = self.F[q]
@@ -1436,6 +1470,10 @@ class Run:
             h = self.V.ndof // 2; nv = self.own.nv; at_ = (0, h, self.V.ndof) if self.plate else (0, h); carried = self.carried(); ap = [float(carried[a:a + nv].sum()) for a in at_]; re = [float(self.reaction[a:a + nv][~self.sfree[a:a + nv]].sum()) for a in at_]; soft = self.pushback([e for e, (kind, _) in self.yields.items() if kind == "roller" or not self.plate]); re[0] += float(soft[0]); re[1] += float(soft[1])
             out["force"] = {"applied": ap, "reaction": [r_ + sum(q[k] for q in self.grip.values()) for k, r_ in enumerate(re)], "size": float(sum(np.abs(np.where(self.sfree[a:a + nv], 0, self.reaction[a:a + nv])).sum() for a in at_))}      # size: all that supports push and pull, also where it cancels
             if self.grip: out["points"] = self.grip
+            if self.ties:
+                out["refs"] = self.pinned
+                for q in self.pinned.values():
+                    for k in (0, 1): out["force"]["reaction"][k] += q["held"][k] + q["spring"][k]; out["force"]["size"] += abs(q["held"][k] + q["spring"][k])
             if self.plate: out["force"]["bed"] = self.P2.bedding()
         if self.on["axial"]: out["through"] = self.channels()
         if self.on["flow"]:
@@ -1515,7 +1553,7 @@ class Run:
             for b in soft: f += self.expr(b["k"]) * z * self.we * ds(definedon=self.bnd(b["edges"]))
             f.Assemble(); kn = nodal(f.vec.FV().NumPy()) / (1.8e5 if self.axi else 1e3); top = kn.max(); n_ = max(nr for nr, _, _, _ in els)
             for q, d in enumerate(d for d in used if kn[d] > 1e-9 * top):
-                for k in (0, 1): i_ = n_ + 1 + 2 * q + k; o += [f"*ELEMENT, TYPE=SPRING1, ELSET=S{i_}", f"{i_}, {num[d]}", f"*SPRING, ELSET=S{i_}", f"{k+1}", f"{kn[d]:.9g}"]
+                for k in (0, 1): i_ = n_ + 1 + 2 * q + k; o += [f"*ELEMENT, TYPE=SPRING1, ELSET=S{i_}", f"{i_}, {num[d]}", f"*SPRING, ELSET=S{i_}", f"{k+1}", f"{kn[d]:.9e}"]
         for q in [q for q, (kind, _) in self.yields.items() if kind == "roller"]:      # rollers on slanted and round edges: no movement along the normal
             for d in at_([q]): slant.setdefault(d, []).append(self.across(q, np.array(co[d], float) * MM))
         for d, ways in slant.items():
@@ -1529,6 +1567,7 @@ class Run:
             d = min(used, key=lambda q: (co[q][0] - p[0]) ** 2 + (co[q][1] - p[1]) ** 2); o.append(f"{num[d]}, {k+1}, {k+1}, {g_/MM:.9g}")
         if self.on["heat"]:
             o += [f"*INITIAL CONDITIONS, TYPE=TEMPERATURE", f"NALL, {Tref:.9g}"]
+        if self.ties: more, push = self.ties.deck(h1, nodal, num, co, nl); o += more
         if self.contact: o += self.contact.deck({nr: [num[d] for d in c] for nr, c, _, _ in els})
         if self.metal: nl += ", INC=2000"
         o += [f"*STEP{nl}", "*STATIC" + ("" if not self.contact and not self.metal else "\n.02, 1, 1e-6, .025" if self.metal else "\n.05, 1, 1e-6, .05" if self.contact.rubs else "\n.25, 1")]      # rubbing depends on the path, and CalculiX counts what slides before touching as rubbing: small steps
@@ -1537,15 +1576,17 @@ class Run:
             for nr, c, m, L in els:
                 for j, d in enumerate(c):
                     if d not in seen: seen.add(d); o.append(f"{num[d]}, {TT[nr-1, j]:.9g}")
-        F = np.stack([nodal(q) for q in self.carried().reshape(2, h)])
+        F = np.stack([nodal(q) for q in (self.carried() - (self.ties.loads(True) if self.ties else 0)).reshape(2, h)])
         nz = [(d, k) for d in used for k in (0, 1) if abs(F[k, d]) > 1e-12 * max(np.abs(F).max(), 1e-300)]
         if nz: o.append("*CLOAD"); o += [f"{num[d]}, {k+1}, {F[k, d]:.9g}" for d, k in nz]
+        if self.ties and push: o += ([] if nz else ["*CLOAD"]) + push
         o += ["*NODE PRINT, NSET=NALL", "U", "*NODE FILE, OUTPUT=2D", "U", "*EL FILE, OUTPUT=2D", "S" + (", PEEQ" if self.metal else ""), "*END STEP", ""]
         if back:      # and the load comes off again
             out = o[o.index("*NODE PRINT, NSET=NALL"):]; o += [f"*STEP{nl}", "*STATIC", ".05, 1, 1e-6, .1", "*BOUNDARY, OP=NEW"] + [f"{num[d]}, {k+1}, {k+1}, 0" for d in used for k in (0, 1) if not back[0][k * h + d]]
             for _, p, k, _, _, K_, _ in back[1]:
                 if K_: o.append(f"{num[min(used, key=lambda q: (co[q][0] - p[0]) ** 2 + (co[q][1] - p[1]) ** 2)]}, {k+1}, {k+1}, 0")
-            o += (["*TEMPERATURE", f"NALL, {Tref:.9g}"] if self.on["heat"] else []) + (["*CLOAD, OP=NEW", f"{num[nz[0][0]]}, {nz[0][1]+1}, 0"] if nz else []) + out
+            o += [f"{w}, {w.split(', ')[1]}, 0" for (i, j), w in (self.ties.ways if self.ties else {}).items() if back[2][i][0][j]]      # points that were not moved stay held
+            o += (["*TEMPERATURE", f"NALL, {Tref:.9g}"] if self.on["heat"] else []) + (["*CLOAD, OP=NEW", f"{num[nz[0][0]]}, {nz[0][1]+1}, 0" if nz else push[0].rsplit(", ", 1)[0] + ", 0"] if nz or self.ties and push else []) + out
         return "\n".join(o)
 
     def _mid(self): p = self.mesh.vertices[0].point; return p[0], p[1]

@@ -18,14 +18,14 @@ sym = lambda a: (a + np.swapaxes(a, -1, -2)) / 2
 # ----------------------------------------------------------------- eigenvalues
 class Sparse:
     """A matrix from NGSolve on the free unknowns: multiplies, and factorises once for many solves."""
-    def __init__(self, mat, idx, xy=None): self.mat, self.idx, self.new = mat, idx, True; self.a, self.b = mat.CreateRowVector(), mat.CreateColVector(); self.S = DirectSolver(idx, xy) if xy is not None else None
+    def __init__(self, mat, idx, xy=None, ties=None, more=None): self.mat, self.idx, self.new, self.more = mat, idx, True, more; self.a, self.b = mat.CreateRowVector(), mat.CreateColVector(); self.S = DirectSolver(idx, xy, ties) if xy is not None else None
     def __call__(self, X):
         a, b = self.a.FV().NumPy(), self.b.FV().NumPy(); out = np.empty((len(self.idx), X.shape[1])); a[:] = 0
-        for i in range(X.shape[1]): a[self.idx] = X[:, i]; self.b.data = self.mat * self.a; out[:, i] = b[self.idx]
+        for i in range(X.shape[1]): a[self.idx] = X[:, i]; self.b.data = self.mat * self.a; out[:, i] = (b + self.more(a) if self.more else b)[self.idx]
         return out
     def solve(self, R):
         out = np.empty_like(R); f = np.zeros(self.mat.height)
-        for i in range(R.shape[1]): f[self.idx] = R[:, i]; out[:, i] = self.S.solve(self.mat, f) if self.new else self.S.again(f); self.new = False
+        for i in range(R.shape[1]): f[self.idx] = R[:, i]; out[:, i] = self.S.solve(self.mat, f, False) if self.new else self.S.again(f); self.new = False
         return out
 
 
@@ -105,21 +105,27 @@ def turning(r, u, v):
 # -------------------------------------------------------------- shapes in the page
 def in_page(r, freq, buck, count):
     """After the structure has been solved, so its stiffness and stresses are known."""
+    if r.ties and r.loaded and not r.big: r.ties.lean(r.G["d"].vec.FV().NumPy(), r.raw)
     V, w, D = r.V, r.w, r.mats(r.solids); idx = np.flatnonzero(r.sfree); xy1 = dof_xy(H1(r.mesh, order=2, definedon=D)); xy = np.vstack([xy1, xy1]); h = V.ndof // 2; u, v = V.TnT(); rho = r.prop("rho", r.G.get("T")); out = {}
-    B = lambda *f: BilinearForm(sum(f)).Assemble().mat; M = B(rho * InnerProduct(u, v) * w * dx(definedon=D)); Ms = Sparse(M, idx); st = starts(xy[idx], np.repeat([0, 1], h)[idx], 3); factor = None; room = Sparse(B(InnerProduct(Grad(u), Grad(v)) * dx(definedon=D)), idx, xy)
+    B = lambda *f: BilinearForm(sum(f)).Assemble().mat; M = B(rho * InnerProduct(u, v) * w * dx(definedon=D)); tied = r.ties; heavy = (lambda a: tied.times(a, 0, 1)) if tied else None; Ms = Sparse(M, idx, more=heavy); st = starts(xy[idx], np.repeat([0, 1], h)[idx], 3); factor = None; room = Sparse(B(InnerProduct(Grad(u), Grad(v)) * dx(definedon=D)), idx, xy, tied)
+    def ready(shift, geo):
+        room.new = True
+        if tied:
+            tied.weigh(1, shift)
+            if room.S.fold: room.S.fold.geo = geo
     if r.loaded and not r.big:
-        s = r.sig; S = CF((s[0], s[2], s[2], s[1]), dims=(2, 2)); G = B((InnerProduct(Grad(u) * S, Grad(v)) + (s[3] * u[0] * v[0] / x / x if r.axi else 0)) * w * dx(definedon=D), *turning(r, u, v)); Gs = Sparse(G, idx)
-        combine(room.mat, [(1, r.Kmat)]); room.new = True; m, X = lowest(room.solve, lambda q: -Gs(q), st, count + 1, tol=1e-7, least=1e-4); ok = np.flatnonzero(m > 1e-4 * np.abs(m).max()) if len(m) else []
+        s = r.sig; S = CF((s[0], s[2], s[2], s[1]), dims=(2, 2)); G = B((InnerProduct(Grad(u) * S, Grad(v)) + (s[3] * u[0] * v[0] / x / x if r.axi else 0)) * w * dx(definedon=D), *turning(r, u, v)); Gs = Sparse(G, idx, more=tied and tied.leans)
+        combine(room.mat, [(1, r.Kmat)]); ready(0, 0.0); m, X = lowest(room.solve, lambda q: -Gs(q), st, count + 1, tol=1e-7, least=1e-4); ok = np.flatnonzero(m > 1e-4 * np.abs(m).max()) if len(m) else []
         factor = float(1 / m[ok[0]]) if len(ok) else math.inf
         if buck: out["buckling"] = [dict(value=float(1 / m[i]), shape=X[:, i]) for i in ok[:count]]
     if freq:
         s = 1e-4 * r.maxprop("E") / max(r.maxprop("rho"), 1e-30) / np.ptp(xy[idx], 0).max() ** 2; use = factor is not None and factor > 1      # a tiny shift keeps the equations solvable for a part that floats freely or nearly so
-        combine(room.mat, [(1, r.Kmat), (s, M)] + ([(1, G)] if use else [])); room.new = True; more = r.floating and 3 * len(r.bodies(r.solids)); m, X = lowest(room.solve, Ms, st, count + 1 + more, tol=1e-8); lam = 1 / m - s
+        combine(room.mat, [(1, r.Kmat), (s, M)] + ([(1, G)] if use else [])); ready(s, 1.0 if use or r.big else 0.0); more = r.floating and 3 * len(r.bodies(r.solids)); m, X = lowest(room.solve, Ms, st, count + 1 + more, tol=1e-8); lam = 1 / m - s
         if r.pair and not r.floating:      # the pull of a field grows as the part moves towards it, which makes it swing more slowly
             import moving; X = X / np.sqrt(np.einsum("ij,ij->j", X, Ms(X))); lam, Y = np.linalg.eigh(np.diag(lam) - moving.slower(r, np.column_stack([spread(z, idx, V.ndof) for z in X.T]))); X = X @ Y; out["pulled"] = True
         keep = np.flatnonzero(lam > 1e-3 * s)[:count]; one = np.zeros((2, V.ndof))
         for k in (0, 1): one[k, k * h:k * h + r.mesh.nv] = 1
-        E = one[:, idx]; full = Sparse(M, np.arange(V.ndof)); mass = float(one[0] @ full(one[0][:, None])[:, 0]); part = lambda q: [float(a) ** 2 / mass for a in one @ full(spread(q["shape"], idx, V.ndof)[:, None])[:, 0]]
+        E = one[:, idx]; full = Sparse(M, np.arange(V.ndof), more=heavy); mass = float(one[0] @ full(one[0][:, None])[:, 0]); part = lambda q: [float(a) ** 2 / mass for a in one @ full(spread(q["shape"], idx, V.ndof)[:, None])[:, 0]]
         out["frequencies"] = [dict(value=math.sqrt(lam[i]) / 2 / math.pi, shape=X[:, i] / math.sqrt(X[:, i] @ Ms(X[:, [i]])[:, 0])) for i in keep]; out["counted"] = "loads" if use or r.big and r.loaded else "beyond" if factor is not None else "none"
         for q in out["frequencies"]: q["share"] = part(q)      # how much of the mass answers when the supports shake sideways, and up and down
     if factor is not None: out["factor"] = factor

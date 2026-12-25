@@ -34,11 +34,11 @@ export async function linear() {
     solve(v, b, out) {
       try {
         read(v, d => view(Float64Array, val, d.length).set(d)); read(b, d => view(Float64Array, rhs, n).set(d));
-        if (x.factor(val) < 0) return -1; const k = x.solve(val, rhs, sol, 1e-13, 30); x.unscale(sol); read(out, d => d.set(view(Float64Array, sol, n))); return k < 0 ? -1 : x.info(2);      // the caller may know better what is good enough
+        if (x.factor(val) < 0) return -1; x.solve(val, rhs, sol, 1e-13, 30); x.unscale(sol); read(out, d => d.set(view(Float64Array, sol, n))); return x.info(2);      // what is left over: the caller knows best what is good enough
       } catch { return -1; }
     },
     again(b, out) {      // another right-hand side, same matrix
-      try { read(b, d => view(Float64Array, rhs, n).set(d)); if (x.solve(val, rhs, sol, 1e-10, 30) < 0) return -1; x.unscale(sol); read(out, d => d.set(view(Float64Array, sol, n))); return x.info(2); } catch { return -1; }
+      try { read(b, d => view(Float64Array, rhs, n).set(d)); x.solve(val, rhs, sol, 1e-10, 30); x.unscale(sol); read(out, d => d.set(view(Float64Array, sol, n))); return x.info(2); } catch { return -1; }
     },
     fill: () => x.info(0),
     size: () => mem.buffer.byteLength

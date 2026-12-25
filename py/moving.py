@@ -102,8 +102,12 @@ class Shape:
 class Keep:
     """Equations of a structure that stay the same for many answers. The compiled solver holds one set at a time, and the field needs it."""
     def __init__(self, S, free): self.idx, self.xy, self.S, self.on, self.worst, self.slow, self.inv = S.idx, S.xy, S, BitArray([bool(q) for q in free]), 0.0, False, None
-    def solve(self, mat, rhs): self.mat = mat; self.inv = mat.Inverse(self.on, inverse="sparsecholesky"); self.b, self.t = mat.CreateColVector(), mat.CreateColVector(); return self.again(rhs)
-    def again(self, rhs):
+    def solve(self, mat, rhs, step=True):
+        self.mat = mat
+        if self.S.fold: self.inv = None; return self.S.solve(mat, rhs, step)
+        self.inv = mat.Inverse(self.on, inverse="sparsecholesky"); self.b, self.t = mat.CreateColVector(), mat.CreateColVector(); return self.again(rhs)
+    def again(self, rhs, step=False):
+        if self.S.fold: return self.S.again(rhs, step) if engine.DirectSolver.last is self.S or hasattr(self.S, "redo") else self.S.solve(self.mat, rhs, step)
         b = self.b.FV().NumPy(); b[:] = 0; b[self.idx] = rhs[self.idx]; top = np.abs(b).max(initial=0); z = (self.inv * self.b).Evaluate()
         for _ in range(4):
             self.t.data = self.b - self.mat * z; q = np.abs(self.t.FV().NumPy()[self.idx]).max(initial=0)
@@ -153,7 +157,7 @@ class Coupling:
         if self.big: self.settle_(f, 1.0); return self.vec.copy()
         t = time.time(); vec = self.vec; q = self.res.FV().NumPy(); vec[~self.free] = self.held()[~self.free]      # small movements: one set of equations for all rounds
         if not self.ready: self.a.AssembleLinearization(self.gf.vec); self.grips(self.a.mat, np.zeros(len(vec)))
-        self.a.Apply(self.gf.vec, self.res); q -= f; self.grips(None, q, 1.0); vec[self.K.idx] -= self.K.again(q) if self.ready else self.K.solve(self.a.mat, q); self.ready = True; r.tick("linear solve", t); return vec.copy()
+        self.a.Apply(self.gf.vec, self.res); q -= f; self.grips(None, q, 1.0); vec[self.K.idx] -= self.K.again(q, True) if self.ready else self.K.solve(self.a.mat, q); self.ready = True; r.tick("linear solve", t); return vec.copy()
 
     def soft(self, f):
         """The change of shape that a small extra force makes."""
@@ -161,7 +165,7 @@ class Coupling:
         if not self.ready: self.answer(self.base)
         out = np.zeros(self.V.ndof); out[self.K.idx] = self.K.again(f); return out
 
-    def fresh(self, f): self.a.AssembleLinearization(self.gf.vec); self.grips(self.a.mat, np.zeros(self.V.ndof)); return self.S.solve(self.a.mat, f)
+    def fresh(self, f): self.a.AssembleLinearization(self.gf.vec); self.grips(self.a.mat, np.zeros(self.V.ndof)); return self.S.solve(self.a.mat, f, False)
 
     # ---- the balance
     def balance(self, first=None, near=None):

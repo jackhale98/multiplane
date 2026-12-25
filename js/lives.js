@@ -65,15 +65,15 @@ export function turns(R) { const o = []; for (const v of R) { if (o.length && v 
 // Which entries of the job come and go. job: its parts, by name. m: the project.
 const MOVES = { displacement: 1, pressure: 1, force: 1, traction: 1, moment: 1, face: 1, warp: 1 }, live = v => v !== undefined && v !== null && v !== 0;
 export function moving(m, P) {
-  const o = {}, stays = id => !!m.bcs[id]?.still, put = (list, name, keys) => { const L = {}; (list || []).forEach((b, i) => { const k = keys(b).filter(q => live(b[q])); if (k.length && !stays(b.bc || b.id)) L[i] = k; }); if (Object.keys(L).length) o[name] = L; };
-  put(P.bcs, 'bcs', b => MOVES[b.kind] ? VARIES[b.kind][0][2] : []); put(P.face, 'face', () => ['p']); put(P.warps, 'warps', () => ['dT']);
+  const o = {}, stays = id => !!m.bcs[id]?.still, put = (list, name, keys) => { const L = {}; (list || []).forEach((b, i) => { const k = keys(b).filter(q => live(q.split('.').reduce((o, i) => o?.[i], b))); if (k.length && !stays(b.bc || b.id)) L[i] = k; }); if (Object.keys(L).length) o[name] = L; };
+  put(P.bcs, 'bcs', b => MOVES[b.kind] ? VARIES[b.kind][0][2] : []); put(P.refs, 'refs', () => ['Fx', 'Fy', 'M', 'hold.x', 'hold.y', 'hold.turn']); put(P.face, 'face', () => ['p']); put(P.warps, 'warps', () => ['dT']);
   if (!P.ac) { put(P.coils, 'magnetics.coils', () => ['I', 'U']); put(P.tabs, 'electrostatics.electrodes', () => ['U', 'Q']); put(P.charges, 'electrostatics.charges', () => ['Q', 'rho']); put(P.films, 'electrostatics.films', () => ['Q', 's']); }
   return o;
 }
 const FIELDISH = /^(magnetics|electrostatics)\./;
 // Everything that can come and go, for the list in Set up: [key, does it, kind]
 export const extras = (m, job) => { const ph = m.physics, l = m.life || {}, own = Object.keys(job ? moving({ ...m, bcs: {} }, parts(job, m)) : {}).some(k => !FIELDISH.test(k)); return [...(ph.heat ? [['warm', l.warm ?? !(own || job?.omega || ph.flow)]] : []), ...(ph.flow ? [['flow', l.flow ?? true]] : []), ...(job?.omega ? [['spin', l.spin ?? true]] : [])]; };
-export const parts = (job, m) => ({ bcs: job.bcs, face: job.face, warps: job.warps, coils: job.magnetics?.coils, tabs: job.electrostatics?.electrodes, charges: job.electrostatics?.charges, films: job.electrostatics?.films, ac: !!(job.magnetics?.swing || job.electrostatics?.f) });
+export const parts = (job, m) => ({ bcs: job.bcs, refs: job.refs, face: job.face, warps: job.warps, coils: job.magnetics?.coils, tabs: job.electrostatics?.electrodes, charges: job.electrostatics?.charges, films: job.electrostatics?.films, ac: !!(job.magnetics?.swing || job.electrostatics?.f) });
 // The part of a job that asks for a life. used: [{ id, key }] solid regions; bad(message, place)
 export function lifeJob(m, job, used, probes, env, unit, bad) {
   const l = m.life, over = !!job.time, metals = {}, know = {}, num = (v, what) => { try { return value(v, env); } catch (e) { bad(`${what}: ${e.message}`, { life: 1 }); return NaN; } };
