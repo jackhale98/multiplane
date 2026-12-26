@@ -58,12 +58,13 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
   <div class="text">
     <h2>A water-cooled busbar</h2>
     <p>Current heats the copper, and hot copper has a higher resistance, so it heats up more. Water in the channel underneath takes the heat away. The bar is held at its left end and at the bolt hole, so it can’t expand freely, and that puts it under stress.</p>
-    <p>The four planes show current, temperature, water flow and stress. All four come from one sketch and are solved together.</p>
+    <p>The current turns up into the tab, so almost none reaches the bolt. The whole bar still ends up nearly equally warm, because copper spreads heat much faster than the water can take it away.</p>
+    <p>All four planes come from one sketch and are solved together.</p>
   </div>
   <canvas role="img" aria-label="The busbar drawn on four planes above each other: the current in it, its temperature, the water moving under it, and the stress in it"></canvas>
   <div class="ctl">
     <label class="slide"><span>Current through the bar</span><output id="ampsv" for="amps">1,600 A</output><input id="amps" type="range" min="200" max="2000" step="10" value="1600"></label>
-    <dl class="row"><div><dt>Heat loss</dt><dd id="w-heat">27 W</dd></div><div><dt>Highest temperature</dt><dd id="w-hot">80 °C</dd></div><div><dt>Highest stress</dt><dd id="w-stress">160 MPa</dd></div></dl>
+    <dl class="row"><div><dt>Heat loss</dt><dd id="w-heat">26 W</dd></div><div><dt>Highest temperature</dt><dd id="w-hot">73 °C</dd></div><div><dt>Highest stress</dt><dd id="w-stress">187 MPa</dd></div></dl>
     <p><a class="alt" href="app.html#example=busbar">Open in the app</a></p>
   </div>
 </section>

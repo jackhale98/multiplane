@@ -1,6 +1,7 @@
 import * as S from './sketch.js'; import { UI } from './ui.js'; import { EXAMPLES } from './model.js'; import { accuracyPage } from './accuracy.js';
 const say = t => { const e = document.querySelector('#toast'); e.textContent = t; e.hidden = false; };
 try { const t = localStorage.getItem('multiplane-theme'); if (t && !document.documentElement.dataset.theme) document.documentElement.dataset.theme = t; } catch { }
+const broken = e => { console.error(e); say('Multiplane couldn\'t start in this browser. Reload the page once. If it stays like this, try another browser and tell us at github.com/jackhale98/multiplane/issues.'); };
 (async () => {
   try { await S.init(new URL('../vendor/planegcs/planegcs_dist/planegcs.wasm', import.meta.url).href); } catch (e) { console.error(e); return say('The drawing engine could not start. This browser may not support WebAssembly.'); }
   const ui = new UI(); ui.start(); const a = ui.app; globalThis.app = a; let old = null; try { old = JSON.parse(localStorage.getItem('multiplane')); } catch { }
@@ -18,4 +19,4 @@ try { const t = localStorage.getItem('multiplane-theme'); if (t && !document.doc
   }
   if (linked) history.replaceState(null, '', location.pathname + location.search);
   a.pool.warm(1);
-})();
+})().catch(broken);

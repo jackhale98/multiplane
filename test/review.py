@@ -147,6 +147,21 @@ def turning():
     a, b = run(2e-3), run(5e-4); return [near("normal steps: across, MPa", a["sx"] / 1e6, s[0] / 1e6, 2e-2, 200), near("normal steps: up, MPa", a["sy"] / 1e6, s[1] / 1e6, 2e-2, 200), near("precise steps: across, MPa", b["sx"] / 1e6, s[0] / 1e6, 1e-2, 200), holds("shorter steps come closer", abs(b["sx"] * 1 - s[0]) <= abs(a["sx"] - s[0]) + 1e5, f"{a['sx'] / 1e6:.2f}, {b['sx'] / 1e6:.2f}, {s[0] / 1e6:.2f} MPa")]
 
 
+@test
+def inlet():
+    """Fluid that comes in brings its heat along. Its temperature used to be held right on the edge, so heat leaked out backwards where a hot wall begins there, without limit on a fine mesh."""
+    out = []; L, U, k, Q, Ti = .05, 40.0, 1.0, 8e4, 10.0; q = U / k; a = Q / U; f = lambda x: Ti + a * x + a / q * (1 - math.exp(-q * (L - x)))      # rho = cp = 1: warmed evenly while heat also spreads against the flow
+    ph, S = dict(heat=True, flow=True), rect(0, 0, 50, 10); at = [P(f"x{x}", "point", "T", x=float(x), y=5.0) for x in (0.01, 25, 49.99)]
+    def tube(T=Ti, cp=1.0, **o): return job(S, [("f", mat("fluid", mu=1.0, cp=cp, k=k))], [dict(kind="inlet", edges=["left"], U=U, T=T), dict(kind="outlet", edges=["right"], p=0), dict(kind="slip", edges=["bot", "top"])], at, "strain", 1000.0, 3, ph, sources=[dict(region="f", Q=Q)], **o)
+    v, m = go(tube()); out += [near(f"slow flow, warmed evenly: temperature at {x} mm", v[f"x{x}"], f(x / 1e3), 2e-4) for x in (0.01, 25, 49.99)]; b = m["balance"]["heat"]; out.append(near("  what is made leaves with the flow, W", b["carriedOut"], b["generated"] + sum(b["into"].values()), 1e-6))
+    v, m = go(tube(["-", 10.0, ["*", 10.0, ["call", "exp", ["*", -40.0, ["var", "t"]]]]], time=dict(end=.6, frames=20, start=dict(flow="settled", heat="settled")))); out += [near(f"  the same after the inlet has warmed up, {x} mm", v[f"x{x}"], f(x / 1e3), 2e-3) for x in (0.01, 25, 49.99)]
+    v, m = go(tube(cp=["+", 1.0, ["*", .004, T]])); b = m["balance"]["heat"]; out.append(near("  takes more heat the warmer it is: leaves with the flow, W", b["carriedOut"], b["generated"] + sum(b["into"].values()), 1e-3))
+    W = []; S = poly([[0, 0], [100, 0], [100, 8], [0, 8]], ("bot", "right", "wall", "left")) + [("r2", [[100, 8], [100, 20]], 2, 0), ("t2", [[100, 20], [0, 20]], 2, 0), ("l2", [[0, 20], [0, 8]], 2, 0)]; S[2] = (*S[2][:3], 2)
+    for h in (2.5, 1.2, .6): v, _ = go(job(S, [("w", mat("fluid", rho=998.0, cp=4182.0, k=.6, mu=1e-3)), ("c", mat(k=400.0))], [dict(kind="inlet", edges=["left"], U=.015, T=20.0, profile="developed"), dict(kind="outlet", edges=["right"], p=0), dict(kind="temperature", edges=["t2"], T=70.0)], [P("q", "edge", "heat", agg="total", edges=["t2"])], "strain", 1000.0, h, ph)); W.append(v["q"])
+    out.append(holds("cold water past hot copper: heat on three meshes, W/m", max(W) / min(W) < 1.02, " ".join(f"{w:.1f}" for w in W)))
+    return out
+
+
 def one(n):
     try: return n, TESTS[n]()
     except Exception as e: import traceback; return n, [(False, traceback.format_exc()[-900:])]

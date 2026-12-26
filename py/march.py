@@ -200,8 +200,10 @@ class Solid:
     def first_swing(self, shift, m=12):
         """The slowest swing of parts that can also move off as a whole: a few shapes at once, leaving out those that don't bend anything."""
         Z = np.random.default_rng(1).standard_normal((len(self.idx), m)); old = None; I = lambda A, V: np.column_stack([self.mul(A, self.spread(v))[self.idx] for v in V.T])
+        z = Z[:, 0]; top = 1e-8 * float(z @ I(self.K, Z[:, :1])[:, 0]) / max(float(z @ I(self.Mm, Z[:, :1])[:, 0]), 1e-300)      # top: against the quickest swings, what drifts slower than this is lost in rounding
+        if top > shift: A = self.K.CreateMatrix(); A.AsVector().data = self.K.AsVector() + top * self.M.mat.AsVector(); self.ties and self.ties.weigh(1, top); self.S.solve(A, self.mul(self.Mm, self.spread(z)), False)
         for _ in range(30):
-            Z = np.column_stack([self.S.again(q) for q in I(self.Mm, Z).T]); Z, _r = np.linalg.qr(Z); K, M = Z.T @ I(self.K, Z), Z.T @ I(self.Mm, Z); L = np.linalg.inv(np.linalg.cholesky((M + M.T) / 2)); w, Q = np.linalg.eigh(L @ (K + K.T) / 2 @ L.T); Z = Z @ (L.T @ Q); real = w[w > 1e-5 * w[-1]]; now = float(real[0]) if len(real) else float(w[-1])
+            Z = np.column_stack([self.S.again(self.spread(q)) for q in I(self.Mm, Z).T]); Z, _r = np.linalg.qr(Z); K, M = Z.T @ I(self.K, Z), Z.T @ I(self.Mm, Z); L = np.linalg.inv(np.linalg.cholesky((M + M.T) / 2)); w, Q = np.linalg.eigh(L @ (K + K.T) / 2 @ L.T); Z = Z @ (L.T @ Q); real = w[w > 1e-5 * w[-1]]; now = float(real[0]) if len(real) else float(w[-1])
             if old and abs(now - old) < 1e-4 * now: break
             old = now
         return now

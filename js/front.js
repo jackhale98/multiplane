@@ -118,19 +118,19 @@ class Letters extends Scene {
 // ---- the busbar: one part, four answers, each on its own plane
 const PLANES = [
   { k: 'svm', name: 'Stress', ramp: 'stress', on: 'bar', big: 60 }, { k: 'speed', name: 'Water', ramp: 'flow', on: 'water' },
-  { k: 'T', name: 'Heat', ramp: 'heat', on: 'all' }, { k: 'J', name: 'Current', ramp: 'electric', on: 'bar' }];      // from the lowest to the highest
+  { k: 'T', name: 'Temperature', ramp: 'heat', on: 'all' }, { k: 'J', name: 'Current', ramp: 'electric', on: 'bar' }];      // from the lowest to the highest
 class Planes extends Scene {
   init(d) {
     const t = d.get('t'), x = d.get('x'), y = d.get('y'), r = d.get('r'), wet = e => { let s = 0; for (let k = 0; k < 6; k++) s += y[t[6 * e + k]]; return s / 6 < 8.01; }, water = new Set(); for (let e = 0; e < r.length; e++) if (wet(e)) water.add(r[e]); const only = { all: null, water: e => wet(e), bar: e => !wet(e) };
     this.d = d; this.p = PLANES.map(p => ({ ...p, m: mesh(t, x, y, only[p.on]), B: d.mix[p.k].map((_, j) => d.get(p.k + j)) })); for (const p of this.p) if (p.big) { p.U = ['ux', 'uy'].map(k => d.mix[k].map((_, j) => d.get(k + j))); p.loops = rims(t.filter((_, i) => !wet(Math.floor(i / 6)))); }
-    this.edges = Object.values(d.edges).flat(); this.I = 1600; const top = d.I.length - 1; for (const p of this.p) { this.fill(p, p.m.v, p.B, d.mix[p.k].map(c => c[top])); const used = [...new Set(p.m.tri)].map(i => p.m.v[i]).sort((a, b) => a - b); p.R = [p.k === 'T' ? 20 : 0, used[Math.floor(.985 * (used.length - 1))]]; }
+    this.hot = this.p.find(p => p.k === 'T'); this.cu = [...new Set(t.filter((_, i) => !wet(Math.floor(i / 6))))]; this.edges = Object.values(d.edges).flat(); this.I = 1600; const top = d.I.length - 1; for (const p of this.p) { this.fill(p, p.m.v, p.B, d.mix[p.k].map(c => c[top])); const used = [...new Set(p.m.tri)].map(i => p.m.v[i]).sort((a, b) => a - b); p.R = [p.k === 'T' ? 20 : 0, used[Math.floor(.985 * (used.length - 1))]]; }
     const s = $('#amps'); s.addEventListener('input', () => { this.I = +s.value; this.stale = true; this.again(true); }); this.I = +s.value; this.stale = true; addEventListener('scroll', () => { if (this.on) { this.again(); } }, { passive: true }); this.e = still.matches ? 1 : null; this.layout();
   }
   fill(p, out, B, w) { out.fill(0); B.forEach((b, j) => { const k = w[j]; for (let i = 0; i < out.length; i++) out[i] += k * b[i]; }); }
   // a smooth curve through the four solved currents around this one
   mixed(c) { const I = this.d.I, n = I.length, t = (this.I - I[0]) / (I[1] - I[0]), i = clamp(Math.floor(t), 1, n - 3), r = t - i; return c[i - 1] * -r * (r - 1) * (r - 2) / 6 + c[i] * (r + 1) * (r - 1) * (r - 2) / 2 - c[i + 1] * (r + 1) * r * (r - 2) / 2 + c[i + 2] * (r + 1) * r * (r - 1) / 6; }
   solve() { const { mix } = this.d; for (const p of this.p) { this.fill(p, p.m.v, p.B, mix[p.k].map(c => this.mixed(c))); if (p.U) { const u = p.ub ??= new Float32Array(p.m.n); [0, 1].forEach(a => { this.fill(p, u, p.U[a], mix[a ? 'uy' : 'ux'].map(c => this.mixed(c))); for (let i = 0; i < p.m.n; i++) p.m.d[2 * i + a] = u[i]; }); } }
-    const q = k => this.mixed(this.d.probes.map(v => v[k])), W = q('q3') * this.I; this.words = { J: `${said(this.I)} A`, T: `${Math.round(q('q1'))} °C`, speed: '15 mm/s', svm: `${Math.round(q('q2') / 1e6)} MPa` }; put('#ampsv', `${said(this.I)} A`); put('#w-heat', `${Math.round(W)} W`); put('#w-hot', this.words.T); put('#w-stress', this.words.svm); $('#amps').setAttribute('aria-valuetext', `${said(this.I)} amperes: hottest ${this.words.T}, highest stress ${this.words.svm}`); }
+    const q = k => this.mixed(this.d.probes.map(v => v[k])), W = q('q3') * this.I, cold = Math.round(this.cu.reduce((a, i) => Math.min(a, this.hot.m.v[i]), 1e9)), top = Math.round(q('q1')); this.words = { J: `${said(this.I)} A`, T: `copper ${cold < top ? cold + ' to ' : ''}${top} °C`, speed: '15 mm/s', svm: `${Math.round(q('q2') / 1e6)} MPa` }; put('#ampsv', `${said(this.I)} A`); put('#w-heat', `${Math.round(W)} W`); put('#w-hot', `${top} °C`); put('#w-stress', this.words.svm); $('#amps').setAttribute('aria-valuetext', `${said(this.I)} amperes: hottest ${top} °C, highest stress ${this.words.svm}`); }
   layout() { this.small = this.w < 560; }
   draw() {
     const fresh = this.stale; if (fresh) { this.solve(); this.stale = false; }

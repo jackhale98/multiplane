@@ -60,7 +60,7 @@ def known(r, key, edges=None):
 
 
 def holds(r, key):      # the edges with a set temperature or voltage
-    return set(r.edges_of("temperature") + (r.edges_of("inlet") if r.on["flow"] else [])) if key == "T" else set(r.edges_of("voltage"))
+    return set(r.edges_of("temperature" if key == "T" else "voltage"))
 
 
 def slope(r, key):
