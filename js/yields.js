@@ -10,7 +10,7 @@ export function yieldSection(ui) {
   return sec('Yielding', sw('Metal can yield', on, v => set({ yields: v }), 'Past its yield strength metal bends for good. Off treats every material as a spring that always comes back.'), !on ? h('p.hint', {}, 'Off: parts spring back, however high the stress.') : [
     lives(m) && stepped(m) ? h('p.hint', {}, 'The load comes and goes as set under Fatigue, and the metal remembers. A few rounds are followed until they repeat.') : stepped(m) ? [pick('The load', goes, Object.entries(GOES).map(([k, [t]]) => [k, t]), v => set({ goes: v }), { k: 'goes' }), h('p.hint', {}, GOES[goes][1] + (ph.heat ? ' Warmth in the parts comes and goes with it.' : ''))] : h('p.hint', {}, 'Loads change as you set them, and the metal remembers. Choose Steady under Time to raise the load until the part gives way.'),
     used.length > 0 && h('div.list.metals', {}, used.map(k => h('button.item', { type: 'button', title: 'Edit material', onclick: () => a.editMaterial(k) }, h('i.swatch', { style: `background:${m.materials[k].color || 'transparent'}` }), h('span.t', {}, m.materials[k].name, h('small', {}, says(a, m.materials[k])))))),
-    !ph.largeDeflection && h('p.hint', {}, 'For parts that stretch by more than a few percent, switch on Large movement above.'),
+    !ph.largeDeflection && h('p.hint', {}, 'For parts that stretch by more than a few percent, switch on Large movement under Shape.'),
     stepped(m) && ui.fold('stages', 'Load steps', pick('Steps to the full load', String(ph.steps || 16), ['8', '16', '32', '64'].map(k => [k, k]), v => set({ steps: v }), { k: 'stages' }), h('p.hint', {}, 'What you see in between. The solver takes shorter steps by itself where it needs them.'))]);
 }
 

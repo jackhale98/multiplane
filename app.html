@@ -29,7 +29,7 @@
   </div>
 </header>
 <main>
-  <aside id="panel" data-at="mid"><button id="grip" type="button" aria-label="Resize panel"><i></i><span></span></button><div id="body"></div></aside>
+  <aside id="panel" data-at="mid"><div id="head"><button id="grip" type="button" aria-label="Resize panel"><i></i><span></span></button><div id="busy" role="status" hidden></div></div><div id="body"></div></aside>
   <section id="stage" aria-label="Drawing">
     <canvas id="gl"></canvas><canvas id="ov" tabindex="0" aria-label="Drawing canvas"></canvas>
     <div id="tl"><button id="pill" class="pill" type="button" aria-expanded="false" aria-controls="checks"></button><div id="prog" role="status" hidden></div><div id="checks" hidden></div><div id="shape" role="group" aria-label="Shape shown" hidden></div></div>

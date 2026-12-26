@@ -23,7 +23,7 @@ export function remoteCard(ui, id, b) {
     h('h4', {}, 'What holds it'), AXES.filter(q => !axi || q[0] === 'y').map(([k, n, , set_, spr]) => [pick(n, wayOf(b, k), Object.entries(WAYS), v => set(q => { if (v === 'free') delete q['w' + k]; else q['w' + k] = v; const f = v === 'held' ? set_ : spr; if (v !== 'free' && String(q[f] ?? '') === '') q[f] = v === 'held' ? '0' : k === 't' ? '100' : '1000'; }), { k: 'bcw' + k }), fld(set_), fld(spr)]),
     ui.fold('refmass', heavy ? 'It has mass' : 'Give it mass', fld('m'), fld('J'), h('p.hint', {}, `${axi ? '' : 'Inertia is about the point itself, as CAD programs give it for the centre of mass. '}${used || !heavy ? 'Mass adds weight when Gravity is on, and slows down vibration and quick movement.' : 'It has no effect yet: switch on Gravity, natural frequencies, or movement over time with mass.'}`)),
     h('div.row', {}, btn('Measure here', () => ui.newProbe({ kind: 'ref', of: id }), { c: 'small.quiet', i: 'probe' })),
-    h('div.row', {}, btn('Done', () => { a.editBC = null; a.clear(); ui.render(); }, { c: 'small' }), btn('Remove', () => { a.editBC = null; a.clear(); a.commit(() => { delete m.bcs[id]; for (const [k, p] of Object.entries(m.probes)) if (p.kind === 'ref' && p.of === id) delete m.probes[k]; }); }, { c: 'small.quiet', i: 'trash' })));
+    h('div.row', {}, btn('Done', () => { a.editBC = null; a.clear(); ui.render(); }, { c: 'small.done' }), btn('Remove', () => { a.editBC = null; a.clear(); a.commit(() => { delete m.bcs[id]; for (const [k, p] of Object.entries(m.probes)) if (p.kind === 'ref' && p.of === id) delete m.probes[k]; }); }, { c: 'small.quiet', i: 'trash' })));
 }
 // in a few words, for lists and tags
 export function sayRef(b, axi, num) {

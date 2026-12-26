@@ -3,7 +3,7 @@
   python test/life.py            everything
   python test/life.py rain hand  some of it: rain, hand, holes, notches, ways
 """
-import sys, os, math, json, time, warnings, numpy as np
+import sys, os, re, math, json, time, warnings, numpy as np
 here = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [os.path.join(here, "..", "py"), here, os.path.join(here, "data")]; warnings.filterwarnings("ignore")
 import fast, engine, life, naca
 from cases import job, arc, mat, P, poly
@@ -81,8 +81,10 @@ def strip(W, r, neck=None, k=14):
     return job(s, [("r1", mat(E=72e9, nu=.33))], [dict(kind="roller", edges=["bot"]), dict(kind="roller", edges=["left"]), dict(kind="traction", edges=["right"], tx=1e6 * left / H, ty=0)], [], "stress", 1.0, W / 12, dict(structure=True))
 def judged(name, rows, mid, within):      # rows: log10 of the solver's life and of the measured one
     d = np.array([a - b for a, b in rows]); m, three, ten = 10 ** float(np.median(d)), float(np.mean(np.abs(d) < math.log10(3))), float(np.mean(np.abs(d) < 1)); ok = mid[0] <= m <= mid[1] and ten >= within; say(name, ok, f"{len(d)} tests: typically {m:.2f} times the measured life, {100 * three:.0f}% within 3 times, {100 * ten:.0f}% within 10 times"); return d
+def shares(guess):      # as the app sets them
+    t = re.search(r"SPREAD = \{([^}]*)\}", open(os.path.join(here, "..", "js", "lives.js")).read()).group(1); s = float(dict(re.findall(r"(\w+): ([\d.]+)", t))["guess" if guess else "sn"]); return [math.exp(z * s) for z in (-2.3263, -1.6449, 1.6449)]
 def holes():
-    geo = {}
+    geo = {}; stood = {k: [] for k in ("from tests on plain strips", "guessed from its strength")}
     for src in ("from tests on plain strips", "guessed from its strength"):
         for m in ("2024", "7075"):
             q = naca.MATERIAL[m]; M = metal(q["Rm"] * 1e6, q["E"] * 1e6, "aluminium") if src[0] == "g" else measured([(N, S * naca.KSI * 1e6) for N, S in naca.PLAIN[m][-1]], q, "aluminium")
@@ -91,8 +93,10 @@ def holes():
                 for (mm, W, d), t in naca.HOLES.items():
                     if mm != m: continue
                     if (W, d) not in geo: geo[W, d] = shape(strip(W * 25.4, d * 12.7))
-                    l = [(S, N) for S, N, broke in t[R] if broke and 1e3 <= N <= 2e6]; rows += [*zip(one(None, M, [(S * naca.KSI * 1e6, R) for S, _ in l], geo[W, d]), [math.log10(N) for _, N in l])]
+                    l = [(S, N) for S, N, broke in t[R] if broke and 1e3 <= N <= 2e6]; pulls = [(S * naca.KSI * 1e6, R) for S, _ in l]; got = [math.log10(N) for _, N in l]; rows += [*zip(one(None, M, pulls, geo[W, d]), got)]
+                    stood[src] += [(g >= p, a <= g <= b) for g, p, a, b in zip(got, *(one(None, {**M, "share": f}, pulls, geo[W, d]) for f in shares(src[0] == "g")))]
                 judged(f"{m} strips with holes, {'back and forth' if R else 'on and off'}, curve {src}", rows, (.5, 1.5) if src[0] == "f" else (.25, 3.5), .97 if src[0] == "f" else .85)
+    for k, l in stood.items(): a, b = (float(np.mean([q[i] for q in l])) for i in (0, 1)); say(f"what the app promises, curve {k}", a >= .985 and b >= .93, f"{len(l)} strips: {100 * a:.1f}% last as long as 99 of 100 should, {100 * b:.1f}% break within the range shown for 9 in 10")
 def notches():
     q = naca.MATERIAL["4130"]; plain = [(4e3, 80), (1.7e4, 70), (6e4, 62), (2.5e5, 55), (1.5e6, 50), (3e7, 47)]      # through the middle of its plain strips
     for src in ("from tests on plain strips", "guessed from its strength"):

@@ -1,5 +1,5 @@
 // Everything on screen that has to do with time: the strip under the drawing, how a load varies, and the charts of a whole run.
-import { h, ic, btn, seg, pick, sw, sec } from './ui.js'; import { UNITS, SIGNALS, VARIES, WARM, WHEN, fresh, lively, varied, signal, at, clockText, nearest, fair, distinct, starts, LOADED, whenOf } from './time.js'; import { carries } from './job.js'; import { ticks, lineChart } from './plot.js'; import { value } from './expr.js'; import { fmt, QTY, WORN, stepped, yields } from './catalog.js'; import { CHANCE, chanceOf } from './lives.js';
+import { h, ic, btn, seg, pick, sw, sec } from './ui.js'; import { UNITS, SIGNALS, VARIES, WARM, WHEN, fresh, lively, varied, signal, at, clockText, nearest, fair, distinct, starts, LOADED, whenOf } from './time.js'; import { carries } from './job.js'; import { ticks, lineChart } from './plot.js'; import { value } from './expr.js'; import { about, fmt, QTY, WORN, stepped, yields } from './catalog.js'; import { CHANCE, chanceOf } from './lives.js';
 const NS = 'http://www.w3.org/2000/svg', el = (t, a = {}, ...k) => { const e = document.createElementNS(NS, t); for (const i in a) if (a[i] !== undefined) e.setAttribute(i, a[i]); e.append(...k); return e; };
 const TU = m => m.time?.unit || 's', SHORT = { ramp: 'ramps', pulse: 'for a while', cycle: 'on and off', swing: 'swings', table: 'by a table' };
 // What runs along the bottom of a result: time in the unit of the project, or for steady loads that go on a little at a time how much of them is on.
@@ -55,7 +55,7 @@ export function whenBox(ui, id, p, up) {
 // the words under a measurement: which number of the run it is
 const numOr = (v, env) => { try { return value(v, env); } catch { return v; } };
 export function whenText(a, p, o) {
-  if (p.qty in WORN) return p.kind === 'formula' ? '' : a.m.life && p.qty !== 'swing' ? CHANCE[chanceOf(a.m.life)][0] : ''; const m = a.m, load = a.clock?.load; if (load && !m.time?.on) {
+  if (p.qty in WORN) return p.kind === 'formula' ? '' : a.m.life && p.qty !== 'swing' ? `${CHANCE[chanceOf(a.m.life)][0].replace(p.qty === 'life' && Number.isFinite(o?.v) ? ' parts' : '\0', '')}${p.qty === 'life' && Number.isFinite(o?.v) ? `${CHANCE[chanceOf(a.m.life)][1] ? ' reach' : ' reaches'} ${about(o.v, true)}` : ''}` : ''; const m = a.m, load = a.clock?.load; if (load && !m.time?.on) {
     if (p.qty === 'first' || p.qty === 'gives' || p.kind === 'formula' && (p.when || 'once') === 'once') return ''; const w = whenOf(p, load), at = o?.t !== undefined ? stampOf(a, o.t) : '';
     return { end: load.go === 'off' && load.gives === null ? 'with the load off again' : load.go === 'limit' || load.gives !== null ? at && `at ${at}, ${load.gives !== null ? 'just before it gives way' : 'where the run stops'}` : '', full: 'with all of the load on', max: `highest, at ${at}`, min: `lowest, at ${at}`, reach: `load to reach ${p.level}${unitOfProbe(p)}` }[w] || '';
   }

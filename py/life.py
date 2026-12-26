@@ -16,18 +16,20 @@ from engine import EngineError, MM
 
 FULL = 10.0      # log10 of the number of rounds beyond which nothing is told apart: endless
 GRID = np.linspace(0, FULL, 401)
+GOALS = [1e4, 1e5, 1e6, 1e7, 1e10]      # repeats for which the load is found. The last stands for ever
 
 
 class Metal:
     """What a material takes. m: curve (log10 of the number of swings, amplitude with no steady stress under it), E, K and n of the cyclic stress-strain
     curve (none for brittle metal), g: how much steady stress matters (Walker), limit: is there an amplitude it takes for ever, notch: how much
-    more a steep stress takes, rough: what the finish leaves, by: "shear" for metal that flows, "pull" for brittle metal, "weld" for a joint."""
+    more a steep stress takes, rough: what the finish leaves, by: "shear" for metal that flows, "pull" for brittle metal, "weld" for a joint,
+    share: how much of its strength nearly all parts have, band: how far most parts stray from the average, as a factor on the strength."""
     def __init__(self, m):
         p = np.array(m["curve"], float); self.by = m.get("by", "shear"); self.E = float(m["E"]); self.g = float(m.get("g", .5)); self.limit = bool(m.get("limit")); x, y = p[:, 0], np.log10(p[:, 1]); s = (y[1] - y[0]) / (x[1] - x[0]) if len(x) > 1 else -.1; e = (y[-1] - y[-2]) / (x[-1] - x[-2]) if len(x) > 1 else -.1
         a = np.interp(GRID, x, y); a = np.where(GRID < x[0], y[0] + s * (GRID - x[0]), a); far = GRID > x[-1]; k = -1 / e if e < 0 else 1e9
         self.flat = 10 ** y[-1] if self.limit else 0.0      # it takes this for ever, as long as nothing larger comes along
         a = np.where(far, y[-1] - (GRID - x[-1]) / (max(2 * k - 1, 1) if self.limit else k), a); self.a = 10 ** a; self.la = a - np.arange(len(a)) * 1e-12
-        self.K, self.n = (float(m["K"]), float(m["n"])) if m.get("K") else (None, None); self.notch = m.get("notch"); self.rough = float(m.get("rough", 1.0)); self.top = float(m.get("Rm") or 0)
+        self.K, self.n = (float(m["K"]), float(m["n"])) if m.get("K") else (None, None); self.notch = m.get("notch"); self.rough = float(m.get("rough", 1.0)); self.top = float(m.get("Rm") or 0); self.share = float(m.get("share") or 0); self.band = float(m.get("band") or 1.3)
         if self.K:      # an elastic stress and the real one that goes with it
             t = np.geomspace(1e-6, 4, 1200) * self.K; self.nx, self.ny = np.sqrt(t * (t + self.E * (t / self.K) ** (1 / self.n))), t
     def real(self, e): return np.sign(e) * np.interp(np.abs(e), np.r_[0, self.nx], np.r_[0, self.ny]) if self.K else e
@@ -152,7 +154,7 @@ class Life:
                 if len(i): self.L[i], self.top[i] = harm(S[:, i], P[:, i] if g else None, M, G[i], skin[i], self.share(M))
         self.L, self.top = (q.reshape(faces, n) for q in (self.L, self.top)); self.face = np.argmin(np.nan_to_num(self.L, nan=FULL + 1) - 1e-13 * np.nan_to_num(self.top), 0) if faces > 1 else np.zeros(n, int); i = np.arange(n)
         self.life, self.amp = self.L[self.face, i], self.top[self.face, i]; r.tick("fatigue", t)
-    def share(self, M): return self.fw if M.by == "weld" else self.f      # of the average strength. Welds scatter more
+    def share(self, M): return M.share or (self.fw if M.by == "weld" else self.f)      # of the average strength
     def skin(self):
         """Which points lie at a free surface."""
         r, R = self.r, self.round; T = r.P.reshape(-1, 6, 2); solid = np.isin(r.elreg, R.which); E = np.flatnonzero(solid); num = np.full(len(r.P), -1); num[R.at] = R.back; ends = ((0, 1, 3), (1, 2, 4), (0, 2, 5)); a = np.concatenate([num[E * 6 + p] for p, _, _ in ends]); b = np.concatenate([num[E * 6 + q] for _, q, _ in ends]); m = np.concatenate([num[E * 6 + q] for _, _, q in ends])
@@ -189,6 +191,20 @@ class Life:
                 for _ in range(16): m = (lo + hi) / 2; L, _ = harm(S if g else S * (10 ** m)[None, :, None], P, M, self.G[a], self.skin_[a], self.share(M) / 10 ** m if g else self.share(M)); ok = L >= goal * (1 - 1e-9); lo, hi = np.where(ok, m, lo), np.where(ok, hi, m)
                 o[q] = 10 ** ((lo + hi) / 2)
         return o
+    def bears(self, i, goals):
+        """How many times all the loads could grow at chosen points for the part to last so many repeats: (points, goals)."""
+        ids = [d["id"] for d in self.r.job["domains"]]; o = np.full((len(i), len(goals)), np.nan); goal = np.log10(goals)
+        for d, M in self.metals.items():
+            for g in (True, False):
+                w = np.flatnonzero((self.reg[i] == ids.index(d)) & (self.own[i] == g))
+                if not len(w): continue
+                a = np.repeat(i[w], len(goal)); G = np.tile(goal, len(w)); lo, hi = np.full(len(a), -3.0), np.full(len(a), 3.0); S, P = self.S[:, a], self.P[:, a] if g else None
+                for _ in range(14): m = (lo + hi) / 2; L, _ = harm(S if g else S * (10 ** m)[None, :, None], P, M, self.G[a], self.skin_[a], self.share(M) / 10 ** m if g else self.share(M)); ok = L >= G * (1 - 1e-9); lo, hi = np.where(ok, m, lo), np.where(ok, hi, m)
+                o[w] = 10 ** ((lo + hi) / 2).reshape(len(w), -1)
+        return o
+    def around(self, i):
+        """Between which lives most parts crack at a chosen point."""
+        M = self.metals[[d["id"] for d in self.r.job["domains"]][self.reg[i]]]; return float(self.twice([i], 1 / M.band)[0]), float(self.twice([i], M.band)[0])
     def fields(self):
         """What is drawn and measured: values at the corners and edge middles of every triangle."""
         r, R = self.r, self.round; n = len(R.one); full = lambda v: (lambda o: (o.__setitem__(R.at, v[R.back]), o)[1])(np.full(len(r.P), np.nan)); self.res = self.reserve(np.arange(n) + n * self.face) if self.want else None
@@ -199,36 +215,39 @@ class Life:
         T = r.P.reshape(-1, 6, 2)[np.flatnonzero(np.isin(r.elreg, R.which))]; a, b = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]; self.size = np.zeros(len(s)); np.maximum.at(self.size, I.reshape(-1), np.repeat(np.sqrt(np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])), 6))
         low = np.full(len(s), 1e9); np.minimum.at(low, I.reshape(-1), np.repeat(s[I].min(1), 6)); return s <= low + 1e-6
     def worst(self, n=6):
-        """The places that go first, each with its life on average and for nearly all parts, and what happens there."""
-        r, R = self.r, self.round; ids = [d["id"] for d in r.job["domains"]]; X = R.X; L = max(np.ptp(X[:, 0]), np.ptp(X[:, 1])); left = np.isfinite(self.life) & (self.amp > 0) & self.peaks(); o = np.lexsort((-np.nan_to_num(self.amp), np.nan_to_num(self.life, nan=99))); out = []
+        """The places that go first, each with its life for nearly all parts and on average, between which lives most parts lie, how much load it takes, and what happens there."""
+        r, R = self.r, self.round; ids = [d["id"] for d in r.job["domains"]]; X = R.X; L = max(np.ptp(X[:, 0]), np.ptp(X[:, 1])); left = np.isfinite(self.life) & (self.amp > 0) & self.peaks(); o = np.lexsort((-np.nan_to_num(self.amp), np.nan_to_num(self.life, nan=99))); out = []; spots = []
         for k in o:
             if not left[k]: continue
-            near = np.hypot(*(X - X[k]).T) < .05 * L; left &= ~near; i = k + len(R.one) * self.face[k]; d = ids[R.reg[k]]; M = self.metals[d]; book = []; mean, most, least = (float(self.twice([i], f, book if f == 1.0 else None)[0]) for f in (1.0, .753, .897)) if M.by != "weld" else (float(self.twice([i], f, book if f == 1.0 else None)[0]) for f in (1.0, .622, .821)); sure = float(self.twice([i], .699 if M.by == "weld" else .814)[0])
+            near = np.hypot(*(X - X[k]).T) < .05 * L; left &= ~near; i = k + len(R.one) * self.face[k]; d = ids[R.reg[k]]; M = self.metals[d]; book = []; mean = float(self.twice([i], 1.0, book)[0]); low, high = self.around(i); spots.append(i)
             rows = sorted((dict(amp=float(q["amp"][0]), lo=float(q["lo"][0]), hi=float(q["hi"][0]), N=min(float(q["N"][0]), 99.0), i=int(q["i"][0]), j=int(q["j"][0]), **({"real": [float(q["real"][0][0]), float(q["real"][1][0])]} if q["real"] else {})) for q in book[0]), key=lambda q: q["N"])
-            out.append(dict(at=X[k].tolist(), size=float(self.size[k]), region=d, life=float(self.life[k]), mean=mean, sure=sure, most=most, least=least, amp=float(self.amp[k]), skin=bool(self.skin_[k]), slope=float(self.G[i]), support=float(M.support(self.G[[i]])[0]), face=int(self.face[k]) if r.plate else None, swings=rows[:12], count=len(rows), **({"reserve": float(self.res[k])} if self.res is not None else {})))
+            out.append(dict(at=X[k].tolist(), size=float(self.size[k]), region=d, life=float(self.life[k]), mean=mean, low=low, high=high, amp=float(self.amp[k]), skin=bool(self.skin_[k]), slope=float(self.G[i]), support=float(M.support(self.G[[i]])[0]), face=int(self.face[k]) if r.plate else None, swings=rows[:12], count=len(rows), **({"reserve": float(self.res[k])} if self.res is not None else {})))
             if len(out) >= n or self.life[k] >= FULL and len(out) >= 1: break
+        if out and len(self.S) <= 3000:      # a record with tens of thousands of turns would take too long
+            for q, b in zip(out, self.bears(np.array(spots), GOALS)): q["bears"] = b.tolist()
         return out
     def probe(self, p):
         """One measurement of life, of what is left of the strength, or of the swing."""
         r, R = self.r, self.round; v = {"life": self.life, "fres": self.res, "swing": self.amp}[p["qty"]]
         if v is None: raise EngineError("probe", "Say first how many repeats it has to last.")
-        low = p["qty"] != "swing"; arr = np.full(len(r.P), np.nan); arr[R.at] = v[R.back]
+        low = p["qty"] != "swing"; most = {}; arr = np.full(len(r.P), np.nan); arr[R.at] = v[R.back]
         if p["kind"] == "point":
             with r.apart():
                 try: m = r.own(p["x"] * MM, p["y"] * MM)
                 except Exception: raise EngineError("probe", "This point is outside the model.")
             q = arr[m.nr * 6:m.nr * 6 + 6]; a, b = m.pnt[0], m.pnt[1]; c = 1 - a - b
             if not np.isfinite(q).all(): raise EngineError("probe", "This quantity doesn't exist in the region at this point.")
-            v = float(np.array([a * (2 * a - 1), b * (2 * b - 1), c * (2 * c - 1), 4 * a * b, 4 * b * c, 4 * a * c]) @ q); at = [p["x"], p["y"]]; v = min(max(v, float(q.min())), float(q.max()))
+            w = np.array([a * (2 * a - 1), b * (2 * b - 1), c * (2 * c - 1), 4 * a * b, 4 * b * c, 4 * a * c]); v = float(w @ q); at = [p["x"], p["y"]]; v = min(max(v, float(q.min())), float(q.max())); j = m.nr * 6 + int(np.argmax(w))
         else:
             if p["kind"] == "edge": i = r.edge_samples(p["edges"], r.solids).reshape(-1)
             else: ids = [d["id"] for d in r.job["domains"]]; i = np.flatnonzero(np.repeat(np.isin(r.elreg, [ids.index(d) for d in p["regions"]]), 6))
             i = i[np.isfinite(arr[i])] if len(i) else i
             if not len(i): raise EngineError("probe", "This quantity doesn't exist here.")
             j = i[np.argmin(arr[i]) if low else np.argmax(arr[i])]; v, at = float(arr[j]), r.P[j].tolist()
-        return {"value": 10 ** v if p["qty"] == "life" else v, "at": at}
+        if p["qty"] == "life": k = R.back[np.searchsorted(R.at, j)]; most = {n: 10 ** min(max(q + v - float(arr[j]), 0.0), FULL) for n, q in zip(("low", "high"), self.around(k + len(R.one) * self.face[k]))}      # most parts lie between these
+        return {"value": 10 ** v if p["qty"] == "life" else v, "at": at, **most}
     def report(self):
-        r = self.r; m = dict(worst=self.worst(), want=self.want, chance=self.f, full=FULL, **self.info); out = []
+        r = self.r; m = dict(worst=self.worst(), want=self.want, repeats=GOALS, full=FULL, **self.info); out = []
         for p in self.q.get("probes", []):
             try: out.append({"id": p["id"], **self.probe(p)})
             except EngineError as e: out.append({"id": p["id"], "error": e.msg})

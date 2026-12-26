@@ -5,14 +5,14 @@ export function plates(cls) {
   const t = document.createElement('template'); t.innerHTML = `<svg class="${cls}" viewBox="-3 -20 106 140" aria-hidden="true">${[3, 2, 1, 0].map(i => `<g transform="translate(0 ${(i * STEP).toFixed(2)})"><path class="p${i} w${i}" fill-rule="evenodd" d="${PLATE}"/></g>`).join('')}</svg>`; return t.content.firstChild;
 }
 export class Wait {
-  constructor(chip, card) {
+  constructor(chips, card) {      // chips: small ones, of which each kind of screen shows its own
     const make = (box, cls, ...more) => { const say = h('span'), time = h('b', { 'aria-hidden': 'true' }), pic = plates(cls); box.replaceChildren(pic, say, time, ...more); return { box, say, time, pic }; };
-    this.note = h('small'); this.chip = make(chip, 'plates mini'); this.card = make(card, 'plates', this.note);
+    this.note = h('small'); this.chips = chips.map(q => make(q, 'plates mini')); this.card = make(card, 'plates', this.note);
   }
   // text: what is being done; secs: for how long. big: there is nothing else to look at yet, so it goes in the middle
   show(text, secs, big, note = '') {
-    const on = big ? this.card : this.chip, off = big ? this.chip : this.card, put = (e, t) => { if (e.textContent !== t) e.textContent = t; };
-    off.box.hidden = true; on.box.hidden = false; on.pic.toggleAttribute('hidden', secs === null); put(on.say, text); put(on.time, secs === null ? '' : `${secs} s`); put(this.note, note); this.note.hidden = !note;
+    const put = (e, t) => { if (e.textContent !== t) e.textContent = t; };
+    for (const q of [this.card, ...this.chips]) { const on = (q === this.card) === !!big; q.box.hidden = !on; if (!on) continue; q.pic.toggleAttribute('hidden', secs === null); put(q.say, text); put(q.time, secs === null ? '' : `${secs} s`); } put(this.note, note); this.note.hidden = !note;
   }
-  hide() { this.chip.box.hidden = this.card.box.hidden = true; }
+  hide() { for (const q of [this.card, ...this.chips]) q.box.hidden = true; }
 }

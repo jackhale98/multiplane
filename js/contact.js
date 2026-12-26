@@ -20,7 +20,7 @@ export function meetings(app) {
   const out = {}; for (const e in gap) (out[top(e)] ??= []).push(e); return Object.values(out).map(edges => ({ edges, gap: Math.min(...edges.map(e => gap[e])) }));
 }
 export function addContact(ui) {
-  const a = ui.app; a.setMode('setup'); if (a.sel.curves.size) return a.addBC('contact'); const L = meetings(a), own = () => { ui.close(); a.pendingBC = 'contact'; a.clear(); ui.render(true); ui.toast('Select an edge that may touch another part. Then add the edge it meets.'); }; if (!L.length) return own();
+  const a = ui.app; a.setMode('setup'); if (a.sel.curves.size) return a.addBC('contact'); const L = meetings(a), own = () => { ui.close(); a.pendingBC = 'contact'; a.clear(); ui.render(true); ui.tell('Select an edge that may touch another part. Then add the edge it meets.'); }; if (!L.length) return own();
   ui.dialog('Where can parts touch?', h('div.choices', {}, ...L.map(q => h('button', { type: 'button', onclick: () => { ui.close(); a.addBC('contact', q.edges); } }, h('b', {}, between(a.m, a.prep, q)), h('span', {}, q.gap > 1e-6 ? `Drawn ${size(q.gap)} apart` : 'They share an edge, so for now they are glued together'))), h('button', { type: 'button', onclick: own }, h('b', {}, 'Somewhere else'), h('span', {}, 'Select the edges on the drawing yourself'))));
 }
 const FITS = [['drawn', 'As drawn'], ['play', 'Play'], ['press', 'Press fit']];
@@ -33,7 +33,7 @@ export function contactCard(ui, id, b) {
     h('h4', {}, 'How they fit'), seg(FITS, fit, v => set(q => { v === 'drawn' ? delete q.fit : q.fit = v; if (v !== 'drawn') q.gap ||= '0.01'; }), 'How they fit'),
     F.gap && ui.field(fit === 'play' ? 'Play' : 'Overlap', b.gap, v => set(q => { q.gap = v; }), { unit: 'mm', k: 'bcgap', help: 'Can use x and y in millimetres.' }), F.gap && h('p.hint', {}, fit === 'play' ? 'Added to the gap on the drawing. For a round pin in a hole, use half of the difference in diameter.' : 'How far one part would reach into the other if nothing gave way. For a round shaft, use half of the difference in diameter.'),
     ui.field('Friction', b.mu, v => set(q => { q.mu = v; }), { k: 'bcmu' }), h('p.hint', {}, 'The most they can rub, as a share of how hard they press. Greased steel is about 0.1, dry steel 0.2 to 0.5, plastic on steel 0.2 to 0.3, rubber 0.6 to 1. With 0 they slide freely.'),
-    h('div.row', {}, btn('Done', () => { a.editBC = null; a.clear(); ui.render(); }, { c: 'small' }), btn('Remove', () => { a.editBC = null; a.clear(); a.commit(() => { delete m.bcs[id]; for (const [k, p] of Object.entries(m.probes)) if (p.kind === 'contact' && p.of === id) delete m.probes[k]; }); }, { c: 'small.quiet', i: 'trash' })));
+    h('div.row', {}, btn('Done', () => { a.editBC = null; a.clear(); ui.render(); }, { c: 'small.done' }), btn('Remove', () => { a.editBC = null; a.clear(); a.commit(() => { delete m.bcs[id]; for (const [k, p] of Object.entries(m.probes)) if (p.kind === 'contact' && p.of === id) delete m.probes[k]; }); }, { c: 'small.quiet', i: 'trash' })));
 }
 export function say(b, num) { let t = 'Contact'; try { if (b.fit) t += `, ${fmt(num(b.gap), 3)} mm ${b.fit === 'press' ? 'press fit' : 'play'}`; } catch { t += b.fit === 'press' ? ', press fit' : ', play'; } try { const mu = num(b.mu || '0'); t += mu > 0 ? `, friction ${fmt(mu, 3)}` : ', no friction'; } catch { } return t; }
 

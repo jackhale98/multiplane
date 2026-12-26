@@ -22,8 +22,12 @@ export const FAMILY = {
 };
 export const familyOf = q => FAMILY[q?.fam] ? q.fam : 'steel';
 export const SKIN = [['1', 'polished'], ['6.3', 'ground'], ['25', 'milled or turned'], ['100', 'sawn or flame-cut'], ['200', 'as rolled, forged or cast']];
-// Share of the strength that so many parts have at least: metals, and welds, which scatter more
-export const CHANCE = { 50: ['the average part', 1, 1], 90: ['90 of 100 parts', .897, .821], 99: ['99 of 100 parts', .814, .699], 999: ['999 of 1,000 parts', .753, .622] };
+// How far real parts stray from the answer: the spread of the load they take (standard deviation of its natural logarithm), the scatter of the metal and
+// the error of the method together. Fitted to 351 strips with holes that NACA broke, see test/life.py. few: the rule rests on few alloys. weld: IIW.
+export const SPREAD = { sn: .14, en: .14, guess: .18, few: .24, weld: .154 };
+// For how many parts the answer has to hold, and how many spreads below the average that is
+export const CHANCE = { 50: ['the average part', 0], 90: ['90 of 100 parts', 1.2816], 99: ['99 of 100 parts', 2.3263], 999: ['999 of 1,000 parts', 3.0902] };
+export const shareOf = (o, l) => Math.exp(-CHANCE[chanceOf(l)][1] * o.spread), bandOf = o => Math.exp(1.6449 * o.spread);      // of the average strength; and how far 9 in 10 parts stray from it at most
 export const chanceOf = l => CHANCE[l?.chance] ? l.chance : '99';
 export const FULL = 10, KNEE = Math.log10(2e6);      // from 10¹⁰ repeats on nothing is told apart
 const interp = (x, X, Y) => { if (x <= X[0]) return Y[0]; for (let i = 1; i < X.length; i++) if (x <= X[i]) return Y[i - 1] + (Y[i] - Y[i - 1]) * (x - X[i - 1]) / (X[i] - X[i - 1] || 1); return Y.at(-1); };
@@ -32,7 +36,7 @@ const interp = (x, X, Y) => { if (x <= X[0]) return Y[0]; for (let i = 1; i < X.
 export function endurance(q, env) {
   const way = wayOf(q); if (way === 'none') return null; const get = (k, what) => { if (!set(q[k])) throw new ExprError(`${what} is missing.`); try { return value(q[k], env); } catch (e) { throw new ExprError(`${what}: ${e.message}`); } }, over = (v, what) => { if (!(v > 0)) throw new ExprError(`${what} must be more than zero.`); return v; };
   const E = over(get('E', 'stiffness'), 'its stiffness') * 1e9, F = FAMILY[familyOf(q)];
-  if (way === 'weld') { const C = over(get('FAT', 'class of the weld'), 'the class of the weld') * 1e6 * 1.36 / 2, at = N => C * (2e6 / N) ** (1 / 3); return { way, E, curve: [[4, at(1e4)], [7, at(1e7)]], by: 'weld', g: 1, limit: true, notch: null, Rm: 0, rough: 1, few: false }; }      // 1.36: from what 97.7% take to the average
+  if (way === 'weld') { const C = over(get('FAT', 'class of the weld'), 'the class of the weld') * 1e6 * 1.36 / 2, at = N => C * (2e6 / N) ** (1 / 3); return { way, E, curve: [[4, at(1e4)], [7, at(1e7)]], by: 'weld', g: 1, limit: true, notch: null, Rm: 0, rough: 1, few: false, spread: SPREAD.weld }; }      // 1.36: from what 97.7% take to the average
   const Rm = over(get('Rm', 'tensile strength'), 'its tensile strength'), Rz = set(q.Rz) ? over(get('Rz', 'roughness'), 'its roughness') : 25;
   let [s, b, e, c] = F.k; s *= Rm * 1e6; if (way === 'en') { s = over(get('sfat', 'fatigue strength coefficient'), 'its fatigue strength coefficient') * 1e6; e = over(get('efat', 'fatigue ductility coefficient'), 'its fatigue ductility coefficient'); b = get('bfat', 'fatigue strength exponent'); c = get('cfat', 'fatigue ductility exponent'); if (!(b < 0 && b > -.5)) throw new ExprError('its fatigue strength exponent must be a little below zero, such as −0.09.'); if (!(c < b && c > -2)) throw new ExprError('its fatigue ductility exponent must be further below zero, such as −0.6.'); }
   const n = b / c, K = s / e ** n, steel = ['steel', 'stainless', 'caststeel'].includes(familyOf(q)), g = steel ? Math.max(.4, .883 - 2e-4 * Rm) : .5, end = F.limit ? KNEE : FULL, grid = (a, z) => Array.from({ length: 60 }, (_, i) => a + (z - a) * i / 59), lg = Math.log10;
@@ -45,7 +49,7 @@ export function endurance(q, env) {
   for (let i = 1; i < curve.length; i++) curve[i][1] = Math.min(curve[i][1], curve[i - 1][1] * (1 - 1e-9));
   const [aR, low] = F.skin, rough = Math.min(1, Math.max(.2, 1 - aR * Math.max(0, lg(Rz)) * Math.max(0, lg(2 * Rm / low))));
   const ever = !!F.limit && (way !== 'sn' || curve.at(-1)[0] >= 6 - 1e-9);      // a test that stops early says nothing about what comes after
-  return { way, E, curve, by: F.brittle ? 'pull' : 'shear', ...(!F.brittle && { K, n }), g, limit: ever, notch: F.notch || null, Rm, rough, few: !!F.few };
+  return { way, E, curve, by: F.brittle ? 'pull' : 'shear', ...(!F.brittle && { K, n }), g, limit: ever, notch: F.notch || null, Rm, rough, few: !!F.few, spread: way === 'guess' && F.few ? SPREAD.few : SPREAD[way] };
 }
 // a stress from a test, as an elastic solution would show it
 export const elastic = (o, s) => o.K ? Math.sqrt(s * (s / o.E + (s / o.K) ** (1 / o.n)) * o.E) : s;
@@ -77,9 +81,9 @@ export const parts = (job, m) => ({ bcs: job.bcs, refs: job.refs, face: job.face
 // The part of a job that asks for a life. used: [{ id, key }] solid regions; bad(message, place)
 export function lifeJob(m, job, used, probes, env, unit, bad) {
   const l = m.life, over = !!job.time, metals = {}, know = {}, num = (v, what) => { try { return value(v, env); } catch (e) { bad(`${what}: ${e.message}`, { life: 1 }); return NaN; } };
-  for (const { id, key } of used) { try { const o = know[key] ??= endurance(m.materials[key], env); if (o) { const { way, few, ...q } = o; metals[id] = q; } } catch (e) { bad(`${m.materials[key].name}: ${e.message}`, { mat: key }); } }
-  const [, f, w] = CHANCE[chanceOf(l)], want = set(l.want) ? num(l.want, 'Repeats it has to last') : 0; if (set(l.want) && !(want >= 1)) bad('The number of repeats it has to last must be 1 or more.', { life: 1 });
-  const o = { metals, chance: f, weld: w, want, probes }; if (over) { o.since = Math.max(0, set(l.since) ? num(l.since, 'Where the round starts') * unit : 0); if (!(o.since < job.time.end)) bad('The round has to start before the time to follow ends.', { life: 1 }); return { life: Object.keys(metals).length ? o : null, metals }; }
+  for (const { id, key } of used) { try { const o = know[key] ??= endurance(m.materials[key], env); if (o) { const { way, few, spread, ...q } = o; metals[id] = { ...q, share: shareOf(o, l), band: bandOf(o) }; } } catch (e) { bad(`${m.materials[key].name}: ${e.message}`, { mat: key }); } }
+  const want = set(l.want) ? num(l.want, 'Repeats it has to last') : 0; if (set(l.want) && !(want >= 1)) bad('The number of repeats it has to last must be 1 or more.', { life: 1 });
+  const o = { metals, want, probes }; if (over) { o.since = Math.max(0, set(l.since) ? num(l.since, 'Where the round starts') * unit : 0); if (!(o.since < job.time.end)) bad('The round has to start before the time to follow ends.', { life: 1 }); return { life: Object.keys(metals).length ? o : null, metals }; }
   let P = [0, 1]; try { P = levels(l, env); } catch (e) { bad(e.message, { life: 1 }); } o.levels = P; o.moves = moving(m, parts(job, m)); for (const [k, on] of extras(m, job)) if (on) o[k] = true; if (Object.keys(o.moves).some(k => FIELDISH.test(k))) o.field = true;
   const moves = Object.keys(o.moves).length > 0 || o.warm || o.flow || o.spin; return { life: moves && Object.keys(metals).length ? o : null, metals, idle: !moves };
 }

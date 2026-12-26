@@ -7,7 +7,7 @@ let lin = null, slow = null, size = () => 0;      // slow: fetch SciPy, which on
 const ready = (async () => {
   const own = linear().catch(() => null);
   const py = await loadPyodide({ indexURL: base, packageBaseUrl: base, stdout() {}, stderr() {} });
-  say({ type: 'boot', text: 'Loading solver' });
+  say({ type: 'boot', text: 'Loading the solver' });
   const failed = [];
   const quiet = { messageCallback() {}, errorCallback: m => failed.push(m) }; slow = () => py.loadPackage(['scipy'], quiet); size = () => Math.round((py._module.HEAP8.length + (lin?.size() || 0)) / 1048576);
   await py.loadPackage(await own ? ['ngsolve'] : ['scipy', 'ngsolve'], quiet);

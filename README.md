@@ -49,7 +49,7 @@ After adding or changing an example, `node front/examples.mjs` redraws the list,
 | `js/job.js` | Turns a project into a solver job; formulas and measurements |
 | `js/checks.js` | Warnings and advice |
 | `js/studies.js`, `js/pool.js`, `js/worker.js` | Sweeps, optimisation, mesh check; parallel solver workers |
-| `js/view.js`, `js/field.js`, `js/plot.js`, `js/ui.js` | Drawing, result colours, charts, panels |
+| `js/view.js`, `js/field.js`, `js/plot.js`, `js/ui.js`, `js/phone.js` | Drawing, result colours, charts, panels, and Set up on small screens |
 | `py/engine.py` | The physics, written for NGSolve |
 | `py/magnetics.py`, `py/swing.py` | Magnetic fields, the open space around the part, and alternating currents |
 | `py/charges.py`, `js/statics.js`, `js/lines.js` | Electric fields of electrodes and charge, their panels, and their field lines |
@@ -254,17 +254,19 @@ It covers thin plates, long parts and round parts, with metal that yields the sa
 
 ## Fatigue life
 
-A part can carry a load once and still crack after enough repeats. Switch on *Loads come and go* in Set up to find how many it takes.
+A part can carry a load once and still crack after enough repeats. Switch on *Loads come and go* in Set up to find how much load it takes that way.
 
 - **The load** goes on and off, swings back and forth, moves between two levels, or follows a record you paste. Choose which loads, warmth or spin come and go; the rest stays on. With *Change over time* on, one run is one round.
 - **The material** is estimated from its tensile strength, or taken from points of a test, strain-life constants, or the class of a weld. The finish of the surface counts too.
-- **The result** is the life that 99 of 100 parts reach (or 50, 90 or 99.9), the life of the average part, where the first crack starts, a map of the life, and how much the load could grow if you say how long it has to last.
+- **The result** starts with the share of the load that 99 of 100 parts (or 50, 90 or 99.9) take as often as you ask. Then comes how long most parts last at the load as it is, as a range, how much load the part takes 10,000 times, 100,000 times and so on, where the first crack starts, and a map of the life.
 
 How it works: the stress is followed through one round at every point of the mesh, or through several where friction or yielding metal still settles. The swings are counted by the rainflow method. Each one gets its harm from the strength curve, with the steady part of the stress after Walker, local yielding after Neuber, less harm at small notches after the FKM guideline, and small swings below the limit after Haibach. The harm adds up (Miner). Brittle metals and welds are judged on the plane where the pull swings most. For welds, draw the toe and the root with a radius of 1 mm and use class 225 for steel or 71 for aluminium.
 
-Checked against the example in ASTM E1049, sums by hand, and 419 lives that NACA measured on strips of aluminium and steel with holes and notches. With a curve from tests on plain strips of the same metal, 9 in 10 strips with a hole broke between a third and three times the life shown, and all of them between a tenth and ten times. With the curve estimated from tensile strength alone, about half were within three times, and 97 in 100 within ten times. In steel, wide notches come out about half as long as measured, and small sharp ones mostly last 5 to 10 times longer than shown. The average part was compared, not the 99 in 100.
+Checked against the example in ASTM E1049, sums by hand, and 419 lives that NACA measured on strips of aluminium and steel with holes and notches. Lives scatter far more than loads. With a curve from tests on plain strips of the same metal, the life of the average part was within three times of the measured one for 9 in 10 strips with a hole. With the curve estimated from tensile strength alone, that was so for about half of them, and 97 in 100 were within ten times. In steel, wide notches come out about half as long as measured, and small sharp ones mostly last 5 to 10 times longer.
 
-Fatigue lives scatter: two parts cut from the same bar can differ by a factor of three. Use the result to compare designs and find the weak spot, and test a real part before anything depends on it. The life ends when a crack about a millimetre long has formed. It doesn't cover rust or salt water, metal that is hot enough to creep, stress left from making the part unless metal yields in the model, hardened skins, wear where parts rub, or how a crack goes on to grow. Plastics, rubber, glass and ceramics are left out, and so are beams. The hum of an alternating current counts as a steady push.
+The range and the 99 of 100 come from those strips too, so they hold the scatter of the metal and the error of the method together. The strength came out within 26% for 95 in 100 strips when their own curve was used, and within 35% when it was estimated. That is the range the app shows, and at least 99 in 100 strips lasted as long as 99 of 100 should. For welds the scatter is that of the standard, and no weld tests were compared.
+
+Two parts cut from the same bar can differ by a factor of three in life. Use the result to compare designs and find the weak spot, and test a real part before anything depends on it. The life ends when a crack about a millimetre long has formed. It doesn't cover rust or salt water, metal that is hot enough to creep, stress left from making the part unless metal yields in the model, hardened skins, wear where parts rub, or how a crack goes on to grow. Plastics, rubber, glass and ceramics are left out, and so are beams. The hum of an alternating current counts as a steady push.
 
 ## Change over time
 
@@ -317,6 +319,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `node test/streams.mjs` | The same in the app: the switch, the picture, the results and the warnings |
 | `node test/wait.mjs` | What shows while a solve runs, on other screens and for people who prefer less movement |
 | `xvfb-run -a node test/webkit.mjs` | The site in WebKit, the engine inside Safari: the front page, opening examples from it, cut-off text (needs `webkit2gtk-driver` and `xvfb`). Add `all` or names of examples to open and solve those |
+| `node test/phone.mjs` | Set up on phones and tablets by touch: the list and its pages, every example at five sizes, the keyboard, held sideways. Add `walk`, `320`, `390`, `768` or `844` to run only that |
 | `node test/fatigue.mjs` | Strength curves from what a material gives, every example that bears a load with fatigue switched on (needs `PY`), and the app with mouse and touch. Add `rules`, `parts` or `app` to run only that |
 | `python3 test/review.py` | What an independent review of the solver found wrong, kept as tests: cooling parts with mass, totals at edges that meet, joints, turning pressure, heat from shear, the CalculiX file (needs `ccx`). Add names to run only those |
 | `python3 test/streams.py` | A steady flow that goes round the parts where they have moved to: a formula, and the same parts drawn in their moved place. Add names to run only those |

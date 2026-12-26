@@ -1,4 +1,4 @@
-"""The busbar, the warm post, the bracket and the flag on the front page, from jobs written by front/jobs.mjs.
+"""The heating element, the warm post, the bracket and the flag on the front page, from jobs written by front/jobs.mjs.
 
   node front/jobs.mjs folder; python front/parts.py folder [bar|post|corner|flag]      writes assets/front/bar.bin, post.bin, corner.bin and flag.bin
 """
@@ -18,7 +18,7 @@ def bend(p):      # weight of the middle point that makes the curve a circle
     a, c = p[0] - p[1], p[2] - p[1]; return float(np.sin(np.arccos(np.clip(a @ c / np.linalg.norm(a) / np.linalg.norm(c), -1, 1)) / 2))
 
 def bar():
-    """Solved at every 200 A. Copper resists more as it warms, so the answers don't simply scale; but they change so evenly that a few shapes per
+    """Solved at every 20 A. The bar bends as it warms, so the answers don't simply scale; but they change so evenly that a few shapes per
     quantity, mixed by the current, give all of them back. The largest error of that is printed, and checked against runs left out of the mix."""
     I = sorted(int(re.search(r"bar(\d+)", f).group(1)) for f in glob.glob(os.path.join(D, "bar*.json"))); runs = {i: solve(f"bar{i}") for i in I}; r = runs[I[0]]["arrays"]; n_ = len(r["region"]); reg = np.repeat(np.asarray(r["region"]), 6); A, mix, err = {}, {}, {}
     back, X, Y = weld(r["x"], r["y"]); n = len(X); use, test = I[::2] + ([I[-1]] if I[-1] not in I[::2] else []), I[1::2]
@@ -30,7 +30,7 @@ def bar():
         # between two currents: a smooth curve through the four nearest ones, as js/front.js does it. Tried on every other run, from the ones between
         half = lambda q: (-q[0] + 9 * q[1] + 9 * q[2] - q[3]) / 16; mid = max(float(np.abs(half(C[[m - 3, m - 1, m + 1, m + 3]]) @ B - M[m]).max() / np.abs(M[m]).max()) for m in range(3, len(I) - 3)); print(k, "few shapes:", f"{err[k]:.1e}", "between runs twice as far apart:", f"{mid:.1e}")
     meta = [runs[i]["meta"] for i in I]; probes = [{p["id"]: p.get("value") for p in m["probes"]} if isinstance(m["probes"], list) else {k: v.get("value") for k, v in m["probes"].items()} for m in meta]
-    print("bytes", pack(out("bar.bin"), dict(I=I, mix=mix, probes=probes, edges=loops(json.load(open(os.path.join(D, "bar200.json")))), n=n), A, {q: 8 for q in A if q not in "txyr"}), n, "nodes", n_, "triangles")
+    print("bytes", pack(out("bar.bin"), dict(I=I, mix=mix, probes=probes, edges=loops(json.load(open(os.path.join(D, "bar20.json")))), n=n), A, {q: 8 for q in A if q not in "txyr"}), n, "nodes", n_, "triangles")
 
 def post(frames=30):
     """One round of the swirls, cut out where the flow has settled into its rhythm, so that it can be shown over and over."""
@@ -40,13 +40,13 @@ def post(frames=30):
     back = np.asarray(a["~map"]).reshape(-1); n = F.shape[1]; X, Y = np.zeros(n), np.zeros(n); X[back], Y[back] = a["x"], a["y"]; job = json.load(open(os.path.join(D, "post.json"))); heat = [p["value"] for p in m["probes"] if p["id"] == "q3"][0]
     print("bytes", pack(out("post.bin"), dict(round=float(P), frames=frames, n=n, heat=heat, push=[float(f"{v:.4g}") for v in np.interp(at[:-1], t, np.array(m["series"]["q1"]["v"], float))], edges=loops(job)), {"t": back, "x": X, "y": Y, "T": F[:-1]}, {"T": 8}), n, "nodes", len(back) // 6, "triangles")
 def corner():
-    """A bracket with twelve sizes of the radius in its corner: the stress in each, and how often it can take the load."""
+    """A bracket with twelve sizes of the radius in its corner: the stress in each, how much load it takes a million times, and between which lives most brackets crack at this load."""
     rows, A = [], {}
     for i, R_ in enumerate(sorted((re.search(r"corner([\d.]+)\.json", f).group(1) for f in glob.glob(os.path.join(D, "corner*.json"))), key=float)):
-        q = solve(f"corner{R_}"); a, m = q["arrays"], q["meta"]; back, X, Y = weld(a["x"], a["y"]); n = len(X); w = min(m["life"]["worst"], key=lambda v: v["life"]); life = 10 ** w["life"]
+        q = solve(f"corner{R_}"); a, m = q["arrays"], q["meta"]; back, X, Y = weld(a["x"], a["y"]); n = len(X); w = min(m["life"]["worst"], key=lambda v: v["life"]); life = 10 ** w["life"]; takes = 2000 * min(v["bears"][m["life"]["repeats"].index(1e6)] for v in m["life"]["worst"])
         A[f"{i}t"], A[f"{i}x"], A[f"{i}y"] = back, X, Y
         for k, u in (("ux", 1e3), ("uy", 1e3), ("svm", 1e-6)): A[f"{i}{k}"] = share(back, n, np.asarray(a[k], float) * u)
-        top = {p["id"]: p["value"] for p in m["probes"]}; rows.append(dict(r=float(R_) if "." in R_ else int(R_), n=n, life=round(life), at=[round(float(v), 2) for v in w["at"]], peak=round(top["q1"] / 1e6, 2), edges=loops(json.load(open(os.path.join(D, f"corner{R_}.json")))))); print(R_, "mm:", f"{life:,.0f} times", f"{top['q1'] / 1e6:.0f} MPa")
+        top = {p["id"]: p["value"] for p in m["probes"]}; rows.append(dict(r=float(R_) if "." in R_ else int(R_), n=n, life=round(life), takes=round(takes, 1), low=round(10 ** w["low"]), high=round(10 ** w["high"]), at=[round(float(v), 2) for v in w["at"]], peak=round(top["q1"] / 1e6, 2), edges=loops(json.load(open(os.path.join(D, f"corner{R_}.json")))))); print(R_, "mm:", f"{takes:.0f} N a million times, {life:,.0f} times at 2,000 N, most from {10 ** w['low']:,.0f} to {10 ** w['high']:,.0f}", f"{top['q1'] / 1e6:.0f} MPa")
     print("bytes", pack(out("corner.bin"), dict(sizes=rows), A, {q: 8 for q in A if q[-1] not in "txy" or q.endswith(("ux", "uy"))}))
 def rounds(t, s, on):      # the moments at which a swinging value passes its middle on the way up
     mid = (s[on].max() + s[on].min()) / 2; return np.array([t[i - 1] + (mid - s[i - 1]) / (s[i] - s[i - 1]) * (t[i] - t[i - 1]) for i in range(1, len(t)) if on[i - 1] and s[i - 1] < mid <= s[i]])

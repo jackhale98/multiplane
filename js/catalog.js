@@ -156,6 +156,9 @@ export const si = (v, u, top = Math.abs(v)) => { const P = [[1e6, 'M'], [1e3, 'k
 export const newton = f => { const [v, u] = f >= .01 && f < 1e3 ? [f, 'N'] : si(f, 'N'); return [fmt(v, 3), u]; };
 export const fits = (need, m) => need === 'timed' ? !!m.time?.on || swinging(m.physics) : need === 'swing' ? swinging(m.physics) : need === 'plate' ? m.physics.mode === 'plate' : need === 'touch' ? touches(m) : need === 'aimed' ? Object.values(m.bcs).some(b => b.kind === 'ref') && offered('ref', m.physics.mode) : need === 'yields' ? yields(m) : need === 'life' ? lives(m) : need === 'reserve' ? lives(m) && (m.life.want ?? '') !== '' : need === 'stepped' ? stepped(m) : need === 'gap' ? follows(m) && pulls(m) : need === 'snap' ? follows(m) && pulls(m) && !m.time?.on : need === 'made' ? m.physics.heat && (m.physics.electric || m.physics.magnetic || m.physics.static || Object.keys(m.sources || {}).length > 0 || m.physics.flow && Object.values(m.bcs).some(b => ['inlet', 'movingwall'].includes(b.kind))) : true;      // can this be measured here
 export const WORN = { life: 'min', fres: 'min', swing: 'max' };      // what fatigue gives, and which end of it counts. Life is kept as a power of ten
+// a life is never known to more than one digit, and best told as a range
+export const about = (v, down) => { if (!Number.isFinite(v) || v < 1) return count(v); const p = 10 ** Math.floor(Math.log10(v) + 1e-9), n = v / p; return count((down ? Math.floor(n + 1e-9) : Math.round(n)) * p); };      // down: never more than it is
+export const fromTo = (a, b) => { const x = about(a, true), y = about(b), u = /( (?:b|m)illion)$/; return x === y ? x : y === 'endless' ? `${x} or more` : u.exec(x)?.[1] && u.exec(x)[1] === u.exec(y)?.[1] ? `${x.replace(u, '')} to ${y}` : `${x} to ${y}`; };
 export const asShown = (k, v) => k === 'life' ? 10 ** v : v * QTY[k][2];
 export const SNAPS = { snapU: 1, snapI: 1, snapf: 1 };      // these need a search for the point where a gap snaps shut
 export const QTY = { ...FIELDS, ...TOTALS, ...OWN, ...WHOLE, ...TOUCH, ...AIMED };
@@ -169,5 +172,5 @@ export const fmt = (v, d = 4) => { if (v === null || v === undefined || Number.i
 // a number of repeats as people say it
 export const count = v => { if (!Number.isFinite(v) || v >= .999 * 1e10) return 'endless'; if (v < 1) return 'less than one'; const s = [[1e9, ' billion'], [1e6, ' million'], [1, '']].find(q => v >= q[0]), n = +(v / s[0]).toPrecision(2); return n.toLocaleString('en') + s[1]; };
 // a measured value with its unit
-export const amount = (v, unit, d) => unit !== 'repeats' ? `${fmt(v, d)} ${unit || ''}`.trim() : count(v) === 'endless' ? 'endless' : `${count(v)} repeats`;
+export const amount = (v, unit, d) => unit !== 'repeats' ? `${fmt(v, d)} ${unit || ''}`.trim() : about(v, true) === 'endless' ? 'endless' : `${about(v, true)} repeats`;
 export const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').replace(/^(\d)/, '_$1') || 'm';
