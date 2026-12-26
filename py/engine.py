@@ -752,9 +752,9 @@ class Run:
                     if lv >= 1: break
                     if w_ == len(ways) - 1: raise EngineError("diverged", f"The flow could not be solved beyond {100*lv:.0f}% of full strength. It may be unsteady or turbulent at these conditions; this solver covers steady laminar flow.")
                     self.log("trying another way there")
-                good = vec.copy(); self.set_gd()      # and at the end as strong as this flow asks for, so that the way here leaves no trace
+                good = vec.copy(); held_ = {k: q.Get() for k, q in self.gd.items()}; self.set_gd()      # and at the end as strong as this flow asks for, so that the way here leaves no trace
                 try: hist = newton(maxit, tol)
-                except FloatingPointError: vec[:] = good
+                except FloatingPointError: vec[:] = good; [self.gd[k].Set(q) for k, q in held_.items()]      # what this flow was found with, it needs for good
                 self.meta["continuation"] = n
             return hist
         def level():      # the pressures as they are, not measured from the outlet
@@ -803,8 +803,10 @@ class Run:
             run = march.Fields(self, gf=gf, rng=rng, names=names, free=free, S=S, a=a if live or warmcp else None, fix=fix, loads=ld, ml=ml, mh=mh, hotmass=warmcp or bool(on["flow"] and on["heat"] and (not kept or hot(self.planar, "k"))), old=old, ih=ih, bounds=bounds, timed=any(uses(b.get(k), "t") for b in self.job["bcs"] if b["kind"] in ("temperature", "voltage", "inlet", "movingwall") for k in b), floor=floor)
             t_, X_, dX_ = run.run(vec.copy()); done(); self.march = dict(t=t_, X=X_, rate=dX_, mass=mh, hot=run.hotmass, level=level, vec=vec, names=names, first=clock.first); return
         def reflow():      # once more, with the parts where they are by now
+            was_ = vec.copy()
             for k, (par, lvl) in self.p0.items(): vec[rng["p"].start + self.pdofs[k]] -= lvl; par.Set(lvl)
             try: vec[~free] = edges()[~free]; joined(lambda: newton(maxit, tol)); level()
+            except FloatingPointError: vec[:] = was_; raise      # the next try starts from a flow that was one
             finally: [par.Set(0.0) for par, _ in self.p0.values()]
         self.reflow = reflow; hist = joined(); level()
         for par, _ in (self.p0.values() if on["flow"] else ()): par.Set(0.0)

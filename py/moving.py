@@ -157,7 +157,7 @@ class Coupling:
         self.r, self.S, self.a, self.V, self.gf, self.base, self.settle_, self.big, self.free, self.grips, self.held = r, S, a, V, gf, base, settle, big, free, grips, held; self.vec = gf.vec.FV().NumPy(); self.h = V.ndof // 2; self.shape = r.shape; self.tol = 1e-6; self.rounds = 0; self.res = gf.vec.CreateVector(); self.K = Keep(S, free); self.ready = False; self.amps = None; self.first = None; self.near = 1e-4
         self.fields = [q for q in (r.mag, r.est) if q]; self.stream = r.stream
         if self.stream: self.fields.append(self.stream); self.tol = 1e-5
-        self.share = 1.0      # how much of the push of the flow is on
+        self.share = 1.0; self.why = None      # how much of the push of the flow is on, and what stopped the structure
 
     def far(self, d): nv = self.r.mesh.nv; h = self.h; return float(np.hypot(d[:nv], d[h:h + nv]).max(initial=0))
 
@@ -333,7 +333,7 @@ def ramped(c):
         except Closed:
             c.vec[:] = near; step *= .4
             if step < .02 and not at and c.why: raise c.why      # it isn't the flow, then
-            if step < .02: raise EngineError("washed", f"The flow bends the parts so far that no steady shape was found beyond {100 * at:.0f}% of its push. A channel may close, or the parts may start to flutter. Stiffer parts or a slower flow will settle.")
+            if step < .02: raise EngineError("washed", f"The flow bends the parts so far that no steady shape was found beyond {100 * at:.0f}% of its push. A channel may close, or the parts may start to flutter. Stiffer parts or a slower flow will settle. To see the flow round the shape as drawn, switch off \"The flow follows the parts\".")
     return f
 
 
