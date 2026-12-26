@@ -1,8 +1,8 @@
 /* The front page: the same drawing office as the app. White paper, ink rules, one highlighter, and colour only where the solver put it. */
 @font-face{font-family:"National Park";src:url(../assets/national-park-latin-wght-normal.woff2) format("woff2");font-weight:200 800;font-display:swap}
-:root{color-scheme:light;--paper:#fff;--ink:#17191b;--dim:#43474a;--muted:#676b6e;--line:#d3d3cd;--cell:#f3f3ef;--grid2:#ecece7;--dimline:#a3a49e;--mark:#ffe03d;--mark-ink:#17191b;--bad:#c22a18}
-@media (prefers-color-scheme:dark){:root:where(:not([data-theme=light])){color-scheme:dark;--paper:#1b1d1e;--ink:#f1f0ea;--dim:#cbccc6;--muted:#a0a39f;--line:#414645;--cell:#2a2d2e;--grid2:#26292a;--dimline:#7c8180;--bad:#ff8471}}
-:root[data-theme=dark]{color-scheme:dark;--paper:#1b1d1e;--ink:#f1f0ea;--dim:#cbccc6;--muted:#a0a39f;--line:#414645;--cell:#2a2d2e;--grid2:#26292a;--dimline:#7c8180;--bad:#ff8471}
+:root{color-scheme:light;--p0:#ffe03d;--p1:#1b9e8a;--p2:#d4482f;--p3:#6d4bc4;--paper:#fff;--ink:#17191b;--dim:#43474a;--muted:#676b6e;--line:#d3d3cd;--cell:#f3f3ef;--grid2:#ecece7;--dimline:#a3a49e;--mark:#ffe03d;--mark-ink:#17191b;--bad:#c22a18}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme=light])){color-scheme:dark;--p1:#2fb8a2;--p2:#ea6248;--p3:#8d70e0;--paper:#1b1d1e;--ink:#f1f0ea;--dim:#cbccc6;--muted:#a0a39f;--line:#414645;--cell:#2a2d2e;--grid2:#26292a;--dimline:#7c8180;--bad:#ff8471}}
+:root[data-theme=dark]{color-scheme:dark;--p1:#2fb8a2;--p2:#ea6248;--p3:#8d70e0;--paper:#1b1d1e;--ink:#f1f0ea;--dim:#cbccc6;--muted:#a0a39f;--line:#414645;--cell:#2a2d2e;--grid2:#26292a;--dimline:#7c8180;--bad:#ff8471}
 *{box-sizing:border-box;margin:0;min-width:0}[hidden]{display:none!important}
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
 body{--side:max(clamp(16px,4vw,64px),env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));font:18px/1.5 "National Park","Overpass",system-ui,sans-serif;color:var(--ink);background:var(--paper);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent;overflow-x:clip}
@@ -17,7 +17,7 @@ a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:1.5px}
 .alt:hover,nav a:hover,.open:hover{text-decoration-color:var(--ink);background:linear-gradient(var(--mark),var(--mark)) 0 calc(50% + .06em)/100% 1.5em no-repeat;color:var(--mark-ink)}
 
 #top{display:flex;align-items:stretch;height:58px;border-bottom:1.5px solid var(--ink);padding-inline:var(--side)}
-#top a{display:flex;align-items:center;font-weight:650;text-decoration:none;white-space:nowrap}.home{margin-right:auto;padding-right:14px}.home svg{fill:none;stroke:var(--ink);stroke-width:1.8;stroke-linejoin:round}.home .f{fill:var(--mark);stroke:none}
+#top a{display:flex;align-items:center;font-weight:650;text-decoration:none;white-space:nowrap}.home{margin-right:auto;padding-right:14px}.home svg{display:block}
 nav{display:flex;gap:clamp(16px,2.6vw,38px);margin-right:clamp(16px,2.6vw,38px)}#top .open{border-left:1.5px solid var(--ink);padding-left:clamp(14px,2.6vw,38px);font-weight:750;min-height:0}
 
 /* the first sheet: the letters, and a title block along its foot */
@@ -77,3 +77,4 @@ footer{border-top:1.5px solid var(--ink);display:grid;grid-template-columns:minm
 [data-failed] canvas{display:none!important}#letters[data-failed]{display:grid;place-items:center;font-size:13vw;font-weight:800}#letters[data-failed]::before{content:"Multiplane"}#breeze[data-failed]{min-height:380px}#breeze[data-failed] .strip{display:none}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media (forced-colors:active){.go,.slide input::-webkit-slider-thumb{border:1px solid}}
+.p0{fill:var(--p0)}.p1{fill:var(--p1)}.p2{fill:var(--p2)}.p3{fill:var(--p3)}

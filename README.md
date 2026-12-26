@@ -1,4 +1,4 @@
-# Multiplane
+# <img src="assets/icon.svg" width="44" align="center" alt=""> Multiplane
 
 Sketch a 2D part, add physics, solve it in the browser. Static files only: no server code, works offline after the first solve.
 
@@ -34,7 +34,7 @@ python3 front/letters.py
 node front/jobs.mjs /tmp/front && python3 front/parts.py /tmp/front
 ```
 
-After adding or changing an example, `node front/examples.mjs` redraws the list, and `node front/card.mjs` makes the picture for shared links.
+After adding or changing an example, `node front/examples.mjs` redraws the list, and `node front/card.mjs` makes the picture for shared links. The logo comes from `python3 front/logo.py` (needs `shapely`), and `node front/logo.mjs` turns it into the icons.
 
 ## What is where
 
@@ -298,6 +298,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `node test/metal.mjs` | Strength curves from data sheets, formulas in time, and yielding in the app with mouse and touch. Add `curves`, `time` or `app` to run only that |
 | `python3 test/life.py` | Fatigue: counting swings, lives worked out by hand, and 419 lives measured on strips with holes and notches. Add `rain`, `hand`, `holes`, `notches` or `ways` to run only that |
 | `node test/front.mjs` | The front page with mouse and touch, on other screens and without a graphics card, its links into the app, and use without a connection. Add `mouse`, `touch`, `plain`, `links` or `offline` to run only that |
+| `node test/wait.mjs` | What shows while a solve runs, on other screens and for people who prefer less movement |
 | `xvfb-run -a node test/webkit.mjs` | The site in WebKit, the engine inside Safari: the front page, opening examples from it, cut-off text (needs `webkit2gtk-driver` and `xvfb`). Add `all` or names of examples to open and solve those |
 | `node test/fatigue.mjs` | Strength curves from what a material gives, every example that bears a load with fatigue switched on (needs `PY`), and the app with mouse and touch. Add `rules`, `parts` or `app` to run only that |
 | `python3 test/review.py` | What an independent review of the solver found wrong, kept as tests: cooling parts with mass, totals at edges that meet, joints, turning pressure, heat from shear, the CalculiX file (needs `ccx`). Add names to run only those |
