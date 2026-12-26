@@ -48,6 +48,6 @@ export function graft(s, t) {
 }
 // files dropped anywhere on the page
 export function dropZone(ui) {
-  const box = h('div#drop', { hidden: true }, h('b', {}, 'Drop it here'), h('span', {}, 'DXF, SVG or a Multiplane project')); document.body.append(box); let deep = 0; const has = e => [...e.dataTransfer?.types || []].includes('Files');
+  const box = h('div', { id: 'drop', hidden: true }, h('b', {}, 'Drop it here'), h('span', {}, 'DXF, SVG or a Multiplane project')); document.body.append(box); let deep = 0; const has = e => [...e.dataTransfer?.types || []].includes('Files');
   addEventListener('dragenter', e => { if (has(e)) { deep++; box.hidden = false; e.preventDefault(); } }); addEventListener('dragover', e => { if (has(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }); addEventListener('dragleave', e => { if (has(e) && --deep <= 0) { deep = 0; box.hidden = true; } }); addEventListener('drop', e => { if (!has(e)) return; e.preventDefault(); deep = 0; box.hidden = true; const f = e.dataTransfer.files[0]; if (f) ui.take(f); });
 }
