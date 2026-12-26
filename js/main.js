@@ -7,8 +7,8 @@ const broken = e => { console.error(e); say('Multiplane couldn\'t start in this 
   const ui = new UI(); ui.start(); const a = ui.app; globalThis.app = a; let old = null; try { old = JSON.parse(localStorage.getItem('multiplane')); } catch { }
   if (old?.sketch && Object.keys(old.sketch.curves || {}).length) { try { a.open(old); if (old.example) a.setMode('results'); } catch { a.example('busbar'); } } else a.example('busbar');
   document.fonts?.ready.then(() => a.view.draw());
-  // links from the front page: app.html#new, #example=crank, #accuracy. Someone's own drawing is never replaced without asking
-  const go = asked => { const [k, id] = location.hash.slice(1).split('='), e = k === 'example' && EXAMPLES.find(q => q.id === id); if (!asked && k) history.replaceState(null, '', location.pathname + location.search); if (k === 'accuracy') return accuracyPage(ui); if (k !== 'new' && !e) return; const open = () => { ui.close(); e ? a.example(e.id) : ui.fresh(); }, mine = !a.m.example && Object.keys(a.m.sketch.curves).length; mine ? ui.swap(e?.title, open) : open(); };
+  // links from the front page: app.html#new, #example=crank, #example=bracket&radius=4&life=on, #accuracy. Someone's own drawing is never replaced without asking
+  const go = asked => { const [[k, id] = [], ...more] = [...new URLSearchParams(location.hash.slice(1))], e = k === 'example' && EXAMPLES.find(q => q.id === id); if (!asked && k) history.replaceState(null, '', location.pathname + location.search); if (k === 'accuracy') return accuracyPage(ui); if (k !== 'new' && !e) return; const open = () => { ui.close(); e ? a.example(e.id, more) : ui.fresh(); }, mine = !a.m.example && Object.keys(a.m.sketch.curves).length; mine ? ui.swap(e?.title, open) : open(); };
   const linked = !!location.hash; go(true); addEventListener('hashchange', () => go());
   // offline use, and leave to use several cores for one solve: that takes one quick reload on the very first visit
   if ('serviceWorker' in navigator && window === top && location.protocol !== 'file:') {

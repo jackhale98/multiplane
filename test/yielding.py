@@ -77,6 +77,14 @@ def bending():
         o = solve(bent(k)); i = o["p"]["full"]; M = 1 - 1 / (3 * k * k) if k > 1 else 2 * k / 3; ky = 2 * SY / E / .01; full = k * ky * .1 ** 2 / 2; left = (k * ky - 1.5 * M * ky) * .1 ** 2 / 2; face = 1.5 * M * SY - min(k, 1) * SY
         show(f"a strip bent to {k:g} times its elastic limit", [("bend with the load on, m", o["s"]["uy"][i], full, 6e-3), ("bend that stays, m", o["s"]["uy"][-1], left if k > 1 else 0, 6e-3 if k > 1 else 1e-9), ("stress left at the face, Pa", o["s"]["sx"][-1], face if k > 1 else 0, .04 if k > 1 else 1e3)] + ([("starts to yield at, share of the load", o["p"]["reach"], 1 / k, .02)] if k > 1 else []))
 @test
+def grazing():
+    """Only the outermost skin gets to its strength, thinner than any point where the metal is followed. It counts all the same: neither "nothing yields" nor made-up stretch."""
+    for k in (.98, 1.04, 1.3):
+        for what in ("loads", "over time"):
+            j = bent(k, "up")
+            if what == "over time": del j["path"]; ux = j["bcs"][2]["ux"]; j["bcs"][2]["ux"] = ["*", ux, ["call", "min", T, 1]]; j["time"] = dict(end=2.0, frames=8, stops=[1.0])
+            o = solve(j); p, y = o["p"], (o["p"].get("skim") or [0, 5])[1]; got = "worst" if p["worst"] else "skim" if p.get("skim") else "none"; holds(f"a strip bent to {k:g} times its elastic limit, {what}: {dict(none='nothing yields', skim='only the skin does', worst='it stretches for good')[got]}", got == ("none" if k < 1 else "skim" if k < 1.1 else "worst") and (got != "skim" or abs(y - 5) > 3.3), p.get("skim") or "")
+@test
 def twoways():
     """A thin plate pulled along and squeezed or pulled across at the same time, by the flow rule. Then a thin ring, once as a thin plate and once as a round part: two ways to the same answer."""
     for a in (-1.0, -.4, .5, 1.0):

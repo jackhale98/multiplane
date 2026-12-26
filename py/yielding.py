@@ -234,7 +234,7 @@ class Metal:
     def forget(self):
         self.r.press.Set(0.0)
         for q in (*self.past, self.ez, self.work): q[:] = 0
-        self.flowing = False; self.led = None; self.peak = 0.0; self.f0 = np.zeros(self.n); self.bc0 = np.zeros(self.n); self.hold = self.none(); self.seen = None
+        self.flowing = False; self.led = None; self.skim = None; self.peak = 0.0; self.f0 = np.zeros(self.n); self.bc0 = np.zeros(self.n); self.hold = self.none(); self.seen = None
         if self.T is not None: self.warm = self.cold.copy(); self.mix(0.0)
     def none(self): return [0.0] * (len(self.r.held) + (9 * len(self.r.ties.refs) if self.r.ties else 0))
     def aim(self): self.push0 = self.r.press.Get(); num = self.r.clock.value if self.r.clock else float; self.hold0 = list(self.hold); self.goal = [self.share * num(q[6]) for q in self.r.held] + (self.r.ties.goals(self.share) if self.r.ties else [])      # where the held points go next
@@ -257,6 +257,7 @@ class Metal:
         top = self.m[2] * self.law.strength(self.new[1])[0]; mid = s.reshape(-1, 3, 4).mean(1); C = np.matmul(CORNERS, s.reshape(-1, 3, 4)); far = C - mid[:, None]; lim = top.reshape(-1, 3).max(1); t = np.ones(len(mid))
         over = lambda i, t: (mises(mid[i, None] + t[:, None, None] * far[i]) > lim[i, None] * (1 + 1e-9)).any(1); i = np.flatnonzero(over(slice(None), t))
         if len(i):
+            if self.skim is None: self.skim = [float(q) / MM for q in self.P[3 * i[(mises(C[i]) / lim[i, None]).max(1).argmax()]:][:3].mean(0)]      # where the stress first gets to the strength
             lo, hi = np.zeros(len(i)), np.ones(len(i))
             for _ in range(20): z = .5 * (lo + hi); b = over(i, z); hi = np.where(b, z, hi); lo = np.where(b, lo, z)
             t[i] = lo
@@ -275,6 +276,7 @@ class Metal:
         for d in self.ids:
             j = np.flatnonzero(np.repeat(r.elreg == names.index(d), 6)); v = np.nan_to_num(r.arr["ep"][j]); k = int(v.argmax()) if len(v) else 0
             if len(v) and v[k] > 1e-7: o["worst"].append(dict(region=d, ep=float(v[k]), at=[float(q) for q in r.P[j[k]]], i=int(j[k]), mean=self.mean(j[k])))
+        if not o["worst"] and self.skim: o["skim"] = self.skim      # the strength is reached, but in a spot too small for any of the points where the metal is followed
     def mean(self, i): a = self.r.arr; return float(np.nan_to_num(sum(a[k][i] for k in ("sxx", "syy", "szz") if k in a)) / 3)
     def energy(self, ids=None): i = np.isin(self.where, [self.ids.index(d) for d in ids or self.ids if d in self.ids]); return float((self.work * self.w)[i].sum())
 

@@ -42,11 +42,11 @@ def post(frames=30):
 def corner():
     """A bracket with twelve sizes of the radius in its corner: the stress in each, and how often it can take the load."""
     rows, A = [], {}
-    for i, R_ in enumerate(sorted(int(re.search(r"corner(\d+)", f).group(1)) for f in glob.glob(os.path.join(D, "corner*.json")))):
+    for i, R_ in enumerate(sorted((re.search(r"corner([\d.]+)\.json", f).group(1) for f in glob.glob(os.path.join(D, "corner*.json"))), key=float)):
         q = solve(f"corner{R_}"); a, m = q["arrays"], q["meta"]; back, X, Y = weld(a["x"], a["y"]); n = len(X); w = min(m["life"]["worst"], key=lambda v: v["life"]); life = 10 ** w["life"]
         A[f"{i}t"], A[f"{i}x"], A[f"{i}y"] = back, X, Y
         for k, u in (("ux", 1e3), ("uy", 1e3), ("svm", 1e-6)): A[f"{i}{k}"] = share(back, n, np.asarray(a[k], float) * u)
-        top = {p["id"]: p["value"] for p in m["probes"]}; rows.append(dict(r=R_, n=n, life=round(life), at=[round(float(v), 2) for v in w["at"]], peak=round(top["q1"] / 1e6, 1), edges=loops(json.load(open(os.path.join(D, f"corner{R_}.json")))))); print(R_, "mm:", f"{life:,.0f} times", f"{top['q1'] / 1e6:.0f} MPa")
+        top = {p["id"]: p["value"] for p in m["probes"]}; rows.append(dict(r=float(R_) if "." in R_ else int(R_), n=n, life=round(life), at=[round(float(v), 2) for v in w["at"]], peak=round(top["q1"] / 1e6, 2), edges=loops(json.load(open(os.path.join(D, f"corner{R_}.json")))))); print(R_, "mm:", f"{life:,.0f} times", f"{top['q1'] / 1e6:.0f} MPa")
     print("bytes", pack(out("corner.bin"), dict(sizes=rows), A, {q: 8 for q in A if q[-1] not in "txy" or q.endswith(("ux", "uy"))}))
 def rounds(t, s, on):      # the moments at which a swinging value passes its middle on the way up
     mid = (s[on].max() + s[on].min()) / 2; return np.array([t[i - 1] + (mid - s[i - 1]) / (s[i] - s[i - 1]) * (t[i] - t[i - 1]) for i in range(1, len(t)) if on[i - 1] and s[i - 1] < mid <= s[i]])

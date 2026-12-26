@@ -11,7 +11,8 @@ export class App {
   some(x) { try { return this.num(x) !== 0; } catch { return true; } }
   // ---- project
   open(m, { fit = true, keep } = {}) { this.m = load(clone(m)); this.undoQ = []; this.redoQ = []; this.result = null; this.base = null; this.read = {}; this.no = (this.no || 0) + 1; this.study.runs = {}; this.fieldKey = null; this.shape = null; this.series = {}; this.shown = null; this.running = null; this.film = false; this.opts.range = {}; this.opts.part = null; this.editBC = null; this.clear(); this.refresh(); if (fit) { this.view.fitNext = true; this.view.fit(); } if (!keep) this.ui.render(); }
-  example(id) { const e = EXAMPLES.find(q => q.id === id); this.open({ ...e.make(), example: true }); this.setMode('results'); }
+  // with: what a link asks for besides the example, such as radius=4 or life=on. Only known parameters, and only plain numbers
+  example(id, with_ = []) { const m = EXAMPLES.find(q => q.id === id).make(); for (const [k, v] of with_) { const p = m.params.find(q => q.name === k); if (p && v !== '' && isFinite(v)) p.expr = String(+v); else if (k === 'life') m.life.on = v === 'on'; } this.open({ ...m, example: true }); this.setMode('results'); }
   json() { return JSON.stringify(this.m, null, 1); }
   store() { clearTimeout(this.st); this.st = setTimeout(() => { try { localStorage.setItem('multiplane', this.json()); } catch { } }, 400); }
   commit(fn, solve) { const b = clone(this.m); try { if (fn() === false) { this.m = b; return false; } } catch (e) { this.m = b; this.ui.toast(e.message); return false; } this.undoQ.push(b); if (this.undoQ.length > 80) this.undoQ.shift(); this.redoQ = []; this.refresh(); this.ui.render(); if (solve || this.live) this.solve(); return true; }

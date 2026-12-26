@@ -73,7 +73,7 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
     <h2>A water-cooled busbar</h2>
     <p>Current heats the copper, and hot copper has a higher resistance, so it heats up more. Water in the channel underneath takes the heat away. The bar is held at its left end and at the bolt hole, so it can’t expand freely, and that puts it under stress.</p>
     <p>The current turns up into the tab, so almost none reaches the bolt. The whole bar still ends up nearly equally warm, because copper spreads heat much faster than the water can take it away.</p>
-    <p>All four planes come from one sketch and are solved together.</p>
+    <p>All four planes come from one sketch and are solved together. In the lowest one the bar is drawn bent 60 times further than it really is. Above about 1,800 A, the copper starts to yield in a small spot beside the bolt hole.</p>
   </div>
   <canvas role="img" aria-label="The busbar drawn on four planes above each other: the current in it, its temperature, the water moving under it, and the stress in it"></canvas>
   <div class="ctl">
@@ -96,15 +96,17 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
 <section id="corner">
   <div class="text">
     <h2>Fatigue life of a bracket</h2>
-    <p>A 300 kg load goes on and off this steel bracket. Stress peaks in the inside corner, so a larger radius there makes the bracket last longer. It adds very little weight.</p>
+    <p>A load of 2,000 N, about 200 kg, goes on and off this steel bracket. Stress peaks in the inside corner, so a larger radius there makes the bracket last longer. It adds very little weight.</p>
+    <p>How this steel holds up to repeated loads is estimated from its tensile strength. A real bracket could last several times longer or shorter. The bending is drawn 30 times larger than it is.</p>
   </div>
-  <canvas role="img" aria-label="A steel bracket held at its left side, carrying 300 kg near its tip. The stress is highest at the inside corner."></canvas>
+  <canvas role="img" aria-label="A steel bracket held at its left side, carrying 2,000 N near its tip. The stress is highest at the inside corner."></canvas>
   <div class="ctl">
-    <label class="slide"><span>Radius of the corner</span><output id="radiusv" for="radius">4 mm</output><input id="radius" type="range" min="0" max="11" step="1" value="2"></label>
-    <p class="big"><b id="life">41,900</b><span id="lifeu">load cycles until 1 in 100 has cracked</span></p>
-    <svg id="lives" role="img" aria-label="Life of the bracket against the radius of its corner, from about 10,000 loads at 2 mm to no end at 16 mm and more"></svg>
-    <p class="after">Highest stress <b id="peak">533 MPa</b>. Any dimension, load or material value can be a parameter. You can sweep it over a range, or have the app search for the value that meets a target.</p>
-    <p><a class="alt" href="app.html#example=bracket">Open in the app</a></p>
+    <label class="slide"><span>Radius of the corner</span><output id="radiusv" for="radius">4 mm</output><input id="radius" type="range" min="0" max="11" step="1" value="4"></label>
+    <p class="big"><b id="life">916,000</b><span id="lifeu">load cycles until 1 in 100 has cracked</span></p>
+    <svg id="lives" role="img" aria-label="Life of the bracket against the radius of its corner, from about 120,000 loads at 2 mm to no limit at 5 mm and more"></svg>
+    <p class="after">Highest stress <b id="peak">356 MPa</b>, worked out as if the steel always springs back. It yields above 250 MPa, and the life allows for that in a spot this small.</p>
+    <p class="after">Any dimension, load or material value can be a parameter. You can sweep it over a range, or have the app search for the value that meets a target.</p>
+    <p><a class="alt" href="app.html#example=bracket&amp;radius=4&amp;life=on">Open in the app</a></p>
   </div>
 </section>
 
