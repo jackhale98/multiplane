@@ -340,7 +340,7 @@ class Field:
         r, S, K = self.r, self.S, self.Kf; import time; gf = self.A; vec = gf.vec.FV().NumPy(); idx = S.idx; hist = []
         if self.a is None:
             t = time.time()
-            if held is None: vec[idx] = S.solve(K.mat, fv) if self.fresh or engine.DirectSolver.last is not S else S.again(fv); self.fresh = False; self.K = K.mat
+            if held is None: vec[idx] = S.solve(K.mat, fv) if self.fresh or engine.DirectSolver.last is not S and not S.own else S.again(fv); self.fresh = False; self.K = K.mat
             else: g = held.pull(vec) - fv; g += (K.mat * gf.vec).Evaluate().FV().NumPy(); vec[idx] -= held.solve(K.mat, g)
             r.tick("linear solve", t); return hist
         a, push, slope_ = self.a, self.push, self.slope; lin = gf.vec.CreateVector(); E = lambda: a.Energy(gf.vec) + .5 * InnerProduct(gf.vec, (K.mat * gf.vec).Evaluate()) - float(fv @ vec) + (held.energy(vec) if held else 0); now = E() if held is None else None; near = r.near if held is None else 2e-5

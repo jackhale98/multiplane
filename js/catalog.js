@@ -105,8 +105,8 @@ export const phyOf = (kind, ph) => kind === 'mirror' && ph.static && !ph.magneti
 export const serves = (kind, ph) => !!ph[phyOf(kind, ph)];
 // the pull of a field follows the parts as they move, unless told not to. A plate or the section of a beam has no gap to close
 export const pulls = m => !!m.physics.structure && !!(m.physics.static || m.physics.magnetic) && !['beam', 'plate'].includes(m.physics.mode);
-// a steady flow in the page goes round the parts where they have moved to
-export const steers = m => !!m.physics.structure && !!m.physics.flow && !m.time?.on && !['beam', 'plate'].includes(m.physics.mode) && (!!(m.physics.heat && m.physics.gravity) || Object.values(m.bcs).some(b => ['inlet', 'movingwall'].includes(b.kind) && b.edges.length));
+// a flow in the page goes round the parts where they have moved to. Over time anything that moves stirs the fluid beside it
+export const steers = m => !!m.physics.structure && !!m.physics.flow && !['beam', 'plate'].includes(m.physics.mode) && (!!m.time?.on || !!(m.physics.heat && m.physics.gravity) || Object.values(m.bcs).some(b => ['inlet', 'movingwall'].includes(b.kind) && b.edges.length));
 export const couples = m => pulls(m) || steers(m), touches = m => !!m.physics.structure && !['beam', 'plate'].includes(m.physics.mode) && Object.values(m.bcs).some(b => b.kind === 'contact' && b.edges.length), yields = m => !!m.physics.structure && !!m.physics.yields && !['beam', 'plate'].includes(m.physics.mode), stepped = m => yields(m) && !m.time?.on, lives = m => !!m.physics.structure && !!m.life?.on && m.physics.mode !== 'beam', follows = m => couples(m) && !touches(m) && !yields(m) && m.physics.follow !== false;      // lives: the load comes and goes until something cracks. yields: metal can bend for good. stepped: steady loads then go on a little at a time
 export const wired = kind => kind === 'electrode' || kind === 'foil', loaded = kind => kind === 'charge' || kind === 'film';      // what holds a voltage, what holds charge in place
 // These also work on a single point. A shared force is split equally between its points.

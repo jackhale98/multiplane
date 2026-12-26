@@ -143,7 +143,7 @@ class Static:
         a = one(self.K.mat, z.real) + 1j * one(self.K.mat, z.imag); return a - 1j * (one(self.Kl.mat, z.real) + 1j * one(self.Kl.mat, z.imag)) if lossy else a
 
     def back(self, g):
-        S = self.S; one = lambda q: S.solve(self.K.mat, q) if self.new or engine.DirectSolver.last is not S else S.again(q)
+        S = self.S; one = lambda q: S.solve(self.K.mat, q) if self.new or engine.DirectSolver.last is not S and not S.own else S.again(q)
         def go(q): d = one(q); self.new = False; return d
         return go(g) if not np.iscomplexobj(g) else go(g.real.copy()) + 1j * go(g.imag.copy())
 

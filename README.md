@@ -24,7 +24,7 @@ Opening the file directly does not work, because browsers block workers and WebA
 
 ## The front page
 
-Every picture on it is an answer from the solver, stored in `assets/front`. After a change to the solver, or to one of the examples it shows, work them out again (needs `pip install fonttools brotli shapely`; the breeze takes a few minutes):
+Every picture on it is an answer from the solver, stored in `assets/front`. After a change to the solver, or to one of the examples it shows, work them out again (needs `pip install fonttools brotli shapely`; the breeze and the flag take a few minutes):
 
 ```bash
 python3 front/letters.py
@@ -69,7 +69,7 @@ After adding or changing an example, `node front/examples.mjs` redraws the list,
 
 Every result lists the kinds of problem in your model and how well each has been tested. *How accurate is this?* opens a page with the figures, what they were compared with, and where they are less sure. In short: the solver answers the problem you set up closely, most often within 1%, and the way a real part is simplified costs more than that. Nearly all tests compare with theory or with other programs, not with measurements.
 
-Physics that work together are tested less than physics on their own. Published answers were met for warm air beside a wall that conducts heat and between two pipes (within 0.5%; an older set for the pipes is up to 3.5% off), for warm air that moves in a closed box and smooth flow that warms up in a pipe (both within 1.5%), and for a strip of two metals that bends with heat (1%). An aluminium plate that floats over two coils comes to rest at 11.07 mm, where 11.3 mm was measured, so within 2%. Turbulent flow in a heated pipe is within 8% of the usual handbook formula. Other pairs, such as a current that heats its own metal or pressure that stretches a pipe, were checked by hand calculation. Three or more at once were only checked for balance: the heat and the forces that go in come out again. In a well-known test with a soft flag behind a post, a steady stream bends the flag as far as published, within 0.5%, and the forces are as close.
+Physics that work together are tested less than physics on their own. Published answers were met for warm air beside a wall that conducts heat and between two pipes (within 0.5%; an older set for the pipes is up to 3.5% off), for warm air that moves in a closed box and smooth flow that warms up in a pipe (both within 1.5%), and for a strip of two metals that bends with heat (1%). An aluminium plate that floats over two coils comes to rest at 11.07 mm, where 11.3 mm was measured, so within 2%. Turbulent flow in a heated pipe is within 8% of the usual handbook formula. Other pairs, such as a current that heats its own metal or pressure that stretches a pipe, were checked by hand calculation. Three or more at once were only checked for balance: the heat and the forces that go in come out again. In a well-known test with a soft flag behind a post, a steady stream bends the flag as far as published, within 0.5%, and the forces are as close. When that flag flutters, its swing comes out as published on a fine mesh, and within about 10% on a coarse one.
 
 Never rely on this app alone where a failure could hurt someone.
 
@@ -176,13 +176,17 @@ Checked against the same parts drawn in their moved place, which uses none of th
 
 A stream pushes on the parts in it. Soft ones give way, and that changes the way the stream takes. With Structure on, a steady flow is solved again round the parts where they have moved to, with the heat it carries, until neither changes. Stiff parts hardly move, so for them nothing is solved twice. Switch it off with *The flow follows the parts* in Set up.
 
+**Over time**, fluid and parts are solved as one at every step, on a mesh that moves with the parts. Switch their mass on, and a flag flutters in a stream, a rod rings in oil and slows down, or a loose part drifts along. Without mass, the solver first finds out whether the parts move enough to change the flow, and only then takes the longer way. A settled start is found even where the steady solver finds no way, such as a flag in a fast stream: flow and parts then calm down in long, blunt time steps first. If parts all but shut off the flow, or fold the mesh between them, the run ends there and says when. Try the *Fluttering flag* example.
+
 - An inlet keeps the amount of fluid that comes in, also when the parts beside it move.
 - If the parts give way without end, the solver says up to which share of the push it found a shape.
 - It works for long parts, flat parts and round ones, with small and large movements, and together with magnets and voltages.
 
 Checked against a published flag behind a post (movement and forces within 0.3%), a formula for a thin channel on a soft layer (0.04%), and the same parts drawn in their moved place (forces 0.1%, pressure 0.1%, heat 0.02%).
 
-Not covered: flow over time, contact and metal that yields. There the flow stays that of the shape as drawn, and the app says so when the parts move enough to matter. A flow also doesn't answer to a vibration, so it can't show flutter.
+Over time it was checked against two published flags that flutter (FSI2 and FSI3 by Turek and Hron, 2006). On a fine mesh the swing of the tip comes out as published: 34.4 mm either way, at 5.45 swings a second where 5.3 is given. In the app it swings 5% less far on the normal mesh and 12% less on the coarse one. A piston on a column of fluid and a rod that rings in oil were compared with exact answers (frequency within 0.2%, damping within 1%), a thin film squeezed out between two plates with its formula (2%), and runs that settle with the steady answer (0.03%). Closed vessels keep their fluid within 0.01%.
+
+Not covered: contact and metal that yields. There the flow stays that of the shape as drawn, and the app says so when the parts move enough to matter. *Frequencies* are those of the parts alone, without the fluid round them.
 
 ## Parts that touch
 
@@ -267,14 +271,14 @@ Fatigue lives scatter: two parts cut from the same bar can differ by a factor of
 Choose *Over time* in Set up, say how long to follow it, and choose how each load changes: it ramps, is on for a while, goes on and off, swings back and forth, or follows a table you paste. A formula can also use `t`, the time in seconds; the solver finds the instants where it bends or leaps.
 
 - **Heat**: how fast a part warms up and cools down, with heat capacity, moving fluid and radiation.
-- **Flow**: starting, stopping and swirling flow in the page.
+- **Flow**: starting, stopping and swirling flow in the page, also round [parts that it moves](#flow-that-bends-a-part).
 - **Stress**: follows the temperature, the flow and the magnetic pull at every moment. Switch mass on and the part also swings and rings, with damping you choose.
 - **Electrostatics**: voltages and charge that change. The field follows at once, and the pull goes into the movement. See [Gaps that close](#gaps-that-close).
 - **Electric and magnetic**: currents that a changing field drives through solid metal, the push and heat they make, and coils fed with a voltage.
 
 Each physics starts from rest or from its settled state. The result is a time bar you can play or drag, a chart of every measurement, and one figure for the whole run, such as the highest value and when it came. The solver chooses its own time steps and lands on every switch. The mesh check also repeats the run with shorter steps.
 
-Checked against textbook answers: warming and cooling, a plate whose face jumps in temperature, thermal shock, a bar loaded all at once, fluid starting to move, and the crowding of current in solid bars. Most come within 0.1%. A bar shaken hard at its root is up to 3% off at single moments. The induced heat in a saturating iron bar was compared with GetDP, an independent program, and differs by 2%. Swirls behind a cylinder come at the right rate within 0.4% on a normal mesh, but the sideways force comes out 12% low there; a finer mesh brings it within 3%.
+Checked against textbook answers: warming and cooling, a plate whose face jumps in temperature, thermal shock, a bar loaded all at once, fluid starting to move, and the crowding of current in solid bars. Most come within 0.1%. A bar shaken hard at its root is up to 3% off at single moments. The induced heat in a saturating iron bar was compared with GetDP, an independent program, and differs by 2%. Swirls behind a cylinder (a published benchmark) come at the right rate within 0.4%. The sideways force they make is within 5% on the normal mesh, 1% on the fine one, and about 20% low on the coarse one. Behind a square post it is 11% low on the normal mesh and a quarter to a third low on the coarse one, compared with a much finer mesh. The mesh is kept fine all round anything that stands in a stream, because that is where swirls get their strength.
 
 Each swing of a load takes its own steps, so a run is limited to 400 swings. For longer runs, average over the swings with *Alternating*. Followed swing by swing, solid metal keeps the conductivity of its starting temperature.
 
@@ -316,6 +320,7 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `node test/fatigue.mjs` | Strength curves from what a material gives, every example that bears a load with fatigue switched on (needs `PY`), and the app with mouse and touch. Add `rules`, `parts` or `app` to run only that |
 | `python3 test/review.py` | What an independent review of the solver found wrong, kept as tests: cooling parts with mass, totals at edges that meet, joints, turning pressure, heat from shear, the CalculiX file (needs `ccx`). Add names to run only those |
 | `python3 test/streams.py` | A steady flow that goes round the parts where they have moved to: a formula, and the same parts drawn in their moved place. Add names to run only those |
+| `python3 test/swim.py` | Fluid and parts solved as one over time: exact answers, runs that must settle to the steady one, and a published flag that flutters. Takes about ten minutes; add names to run only those |
 | `python3 test/published.py` | Kinds of physics that act on each other, against published answers and a measurement. Add names to run only those |
 | `node test/review.mjs` | The same for the app: when the mesh check may say it passed, impossible inputs, and the warnings that were missing |
 | `python3 test/compare_ccx.py` | The same model in CalculiX, node by node, one of them pulled by a magnet (needs `ccx`). Add `touch` for random parts that touch, `yield` for random parts that yield and are let go, `dent` for both at once |
@@ -336,7 +341,7 @@ The Python tests need `pip install ngsolve scipy`. They use SuperLU unless `MF` 
 - Frequencies and buckling: round parts that go oval are not covered. A beam has the same section and bending moment all along, no twisting load, and doesn't bend under its own weight. Fluid pressure is not passed to it.
 - Metal: see [Metal that yields](#metal-that-yields) and [Fatigue life](#fatigue-life) for what they leave out. No wear, and cracks aren't followed once they are there.
 - Contact: see [Parts that touch](#parts-that-touch) for what it leaves out.
-- A steady flow goes round the parts where they have moved to. Over time, with contact and with metal that yields, the flow stays that of the shape as drawn. The app says so when the parts move enough to matter.
+- A flow goes round the parts where they have moved to, steady or over time. With contact and with metal that yields, it stays that of the shape as drawn. The app says so when the parts move enough to matter.
 - CalculiX is export only. It models a thin plate as a 3D slab, so where a part is about as thick as it is wide, an exported plate comes out a few percent stiffer and its peaks differ. The gap shrinks with thinner plates and finer meshes.
 - Alternating currents and voltages push with the average force of a swing, and stress, movement and the safety factor belong to that average. At the top of each swing the force can be twice as high. The app says so.
 - The flow in the page gives the pressure that comes from movement. The weight of a fluid at rest is left out; the app offers to add it as a pressure on the walls.

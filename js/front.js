@@ -59,6 +59,7 @@ function ground(x, x0, x1, y, step, len) { x.beginPath(); x.moveTo(x0, y); x.lin
 const outline = (x, m, loops, M, O, D) => { x.beginPath(); for (const l of loops) { l.forEach((i, k) => { const X = m.p[2 * i] + m.d[2 * i] * D, Y = m.p[2 * i + 1] + m.d[2 * i + 1] * D; x[k ? 'lineTo' : 'moveTo'](M[0] * X + M[1] * Y + O[0], M[2] * X + M[3] * Y + O[1]); }); x.closePath(); } };
 
 // ---- the letters: pull one
+const SLOW = 12;      // how much slower than the solver found it the flag swings on the page
 const BIG = 60, TOP = 355, HOLD = 300, KERN = { LT: -7, TI: 1, PL: -1, AN: -1 };      // how much the bending is exaggerated; MPa where this steel stays bent; the load they stand under at rest
 const REST = [[0, 1, .1], [1, -1, .06], [0, 1, 0], [1, .25, -.9], [0, 1, 0], [0, .9, .5], [0, 1, 0], [0, 1, 0], [1, 1, 0], [0, .9, .55]];      // for each letter: where it is held, and which way
 class Letters extends Scene {
@@ -185,8 +186,30 @@ class Corner extends Scene {
   }
 }
 
+// ---- the flag: one swing at each of five speeds of the oil, or the shape it rests in
+class Flag extends Scene {
+  init(d) {
+    const t = d.get('t'), x = d.get('x'), y = d.get('y'), r = d.get('r'), soft = e => r[e] === d.soft; this.d = d; this.c = d.get('c'); this.oil = mesh(t, x, y, e => !soft(e)); this.cloth = mesh(t, x, y, soft); this.cloth.d = this.oil.d; this.loops = rims(t.filter((_, i) => soft(Math.floor(i / 6))));
+    this.runs = d.runs.map((q, i) => { const o = { ...q, B: Object.fromEntries(Object.entries(q.mix).map(([k, c]) => [k, c.map((_, j) => d.get(`${i}${k}${j}`))])) }; if (q.round) { this.set(o, 0); o.past = Array.from({ length: 9 }, (_, j) => { this.set(o, j / 9); return this.loops.map(l => l.map(n => [x[n] + this.oil.d[2 * n], y[n] + this.oil.d[2 * n + 1]])); }); } return o; });
+    this.ph = .1; this.play = !still.matches; const s = this.slider = $('#oil'), b = $('#wave'); this.i = +s.value; s.addEventListener('input', () => { this.i = +s.value; this.tell(); this.again(true); }); b.addEventListener('click', () => { this.play = !this.play; this.tell(); this.again(); }); this.tell();
+  }
+  tell() { const q = this.runs[this.i], w = (q.swing[1] - q.swing[0]) / 2, b = $('#wave'); put('#oilv', `${q.U.toFixed(2)} m/s`); put('#f-tip', q.round ? `±${w.toFixed(1)} mm` : 'still'); put('#f-rate', q.round ? (1 / q.round).toFixed(1) : '0'); put('#f-drag', `${(q.drag * 1000).toFixed(0)} mN`); this.slider.setAttribute('aria-valuetext', `${q.U.toFixed(2)} metres a second: ${q.round ? 'the flag swings' : 'the flag hangs still'}`); b.textContent = this.play ? 'Pause' : 'Play'; b.disabled = !q.round; }
+  set(q, ph) {      // the shapes stored for this speed, mixed for this moment of the swing
+    const { oil, cloth, c } = this, F = q.round ? this.d.frames : 1, a = ph * F, i = Math.floor(a) % F, j = (i + 1) % F, r = a % 1, add = (k, out, at, n) => q.B[k].forEach((b, m) => { const w = lerp(q.mix[k][m][i], q.mix[k][m][j], r); for (let e = 0; e < n; e++) out[at(e)] += w * b[e]; });
+    oil.d.fill(0); oil.v.fill(0); cloth.v.fill(0); add('ux', oil.d, e => 2 * e, oil.n); add('uy', oil.d, e => 2 * e + 1, oil.n); add('speed', oil.v, e => e, oil.n); add('svm', cloth.v, e => c[e], c.length);
+  }
+  layout() { const wall = this.wall = this.w < 700 ? 16 : 26; this.s = Math.max(this.w / 140, (this.h - 2 * wall) / 41); this.h0 = (this.h + 41 * this.s) / 2; }
+  draw(dt) {
+    const q = this.runs[this.i], x = this.clear(), s = this.s, M = [s, 0, 0, -s], O = [clamp(this.w / 2 - 36 * s, this.w - 140 * s, 0), this.h0], at = p => [O[0] + p[0] * s, O[1] - p[1] * s], end = Math.min(this.w, O[0] + 140 * s); if (this.play && q.round) this.ph = (this.ph + dt / q.round / SLOW) % 1; this.set(q, this.ph);
+    paint(x, this.w, this.h, this.dpr, [{ m: this.oil, M, O, D: 1, R: [0, 720], ramp: 'flow', fresh: true }, { m: this.cloth, M, O, D: 1, R: [0, 1.4], ramp: 'heat', fresh: true }]);
+    x.strokeStyle = '#fff'; x.lineWidth = 1; x.globalAlpha = .5; for (const g of q.past || []) { x.beginPath(); for (const l of g) { l.forEach((p, i) => x[i ? 'lineTo' : 'moveTo'](...at(p))); x.closePath(); } x.stroke(); } x.globalAlpha = 1; x.lineWidth = 1.5; outline(x, this.oil, this.loops, M, O, 1); x.stroke();
+    x.strokeStyle = C.ink; x.lineWidth = 2; ground(x, O[0], end, this.h0 + 1, 9, 7); x.save(); x.scale(1, -1); ground(x, O[0], end, 41 * s - this.h0 + 1, 9, 7); x.restore(); const c = at([20, 20]); x.beginPath(); x.arc(...c, 5 * s, 0, 7); x.fillStyle = C.paper; x.fill(); x.stroke();
+    return this.play && !!q.round;
+  }
+}
+
 // ---- start
-const all = [new Letters('#letters', 'letters', '0px'), new Planes('#planes', 'bar'), new Breeze('#breeze', 'post'), new Corner('#corner', 'corner')];
+const all = [new Letters('#letters', 'letters', '0px'), new Planes('#planes', 'bar'), new Breeze('#breeze', 'post'), new Corner('#corner', 'corner'), new Flag('#flag', 'flag')];
 const repaint = () => { C = ink(); for (const s of all) s.again(); }; matchMedia('(prefers-color-scheme:dark)').addEventListener('change', repaint); new MutationObserver(repaint).observe(document.documentElement, { attributeFilter: ['data-theme'] }); document.fonts?.ready.then(repaint);
 // someone who has drawn something here before goes back to it
 try { const m = JSON.parse(localStorage.getItem('multiplane')); if (m?.sketch && !m.example && Object.keys(m.sketch.curves || {}).length) { const b = $('#start'); b.href = 'app.html'; b.textContent = m.name && m.name !== 'Untitled' ? `Carry on with “${m.name.length > 28 ? m.name.slice(0, 27).trim() + '…' : m.name}”` : 'Carry on with your drawing'; $('#fresh').hidden = false; } } catch { }

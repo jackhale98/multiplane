@@ -1,6 +1,6 @@
-"""The busbar, the warm post and the bracket on the front page, from jobs written by front/jobs.mjs.
+"""The busbar, the warm post, the bracket and the flag on the front page, from jobs written by front/jobs.mjs.
 
-  node front/jobs.mjs folder; python front/parts.py folder [bar|post|corner]      writes assets/front/bar.bin, post.bin and corner.bin
+  node front/jobs.mjs folder; python front/parts.py folder [bar|post|corner|flag]      writes assets/front/bar.bin, post.bin, corner.bin and flag.bin
 """
 import os, sys, json, glob, re, numpy as np
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."); sys.path[:0] = [os.path.join(R, "py"), os.path.join(R, "test"), os.path.dirname(os.path.abspath(__file__))]
@@ -48,5 +48,25 @@ def corner():
         for k, u in (("ux", 1e3), ("uy", 1e3), ("svm", 1e-6)): A[f"{i}{k}"] = share(back, n, np.asarray(a[k], float) * u)
         top = {p["id"]: p["value"] for p in m["probes"]}; rows.append(dict(r=R_, n=n, life=round(life), at=[round(float(v), 2) for v in w["at"]], peak=round(top["q1"] / 1e6, 1), edges=loops(json.load(open(os.path.join(D, f"corner{R_}.json")))))); print(R_, "mm:", f"{life:,.0f} times", f"{top['q1'] / 1e6:.0f} MPa")
     print("bytes", pack(out("corner.bin"), dict(sizes=rows), A, {q: 8 for q in A if q[-1] not in "txy" or q.endswith(("ux", "uy"))}))
-for f in (bar, post, corner):
+def rounds(t, s, on):      # the moments at which a swinging value passes its middle on the way up
+    mid = (s[on].max() + s[on].min()) / 2; return np.array([t[i - 1] + (mid - s[i - 1]) / (s[i] - s[i - 1]) * (t[i] - t[i - 1]) for i in range(1, len(t)) if on[i - 1] and s[i - 1] < mid <= s[i]])
+def flag(frames=32):
+    """One swing of the flag at each of a few speeds of the oil. A few shapes per quantity, mixed by the moment, give every picture back; the largest error of that is printed."""
+    U = sorted(int(re.search(r"flag(\d+)", f).group(1)) for f in glob.glob(os.path.join(D, "flag*.json"))); A, runs = {}, []
+    for i, u in enumerate(U):
+        q = solve(f"flag{u}"); m, a = q["meta"], q["arrays"]; t = np.array(m["clock"]["times"]); s = {k: np.array(v["v"], float) for k, v in m["series"].items()}; back = np.asarray(a["~map"]).reshape(-1); n = int(back.max()) + 1; X, Y = np.zeros(n), np.zeros(n); X[back], Y[back] = a["x"], a["y"]; reg = np.asarray(a["region"])
+        if i == 0: A["t"], A["x"], A["y"], A["r"] = back, X, Y, reg; first = X, Y
+        else: assert np.allclose(first, (X, Y)), "every speed needs the same mesh"
+        on = t > t[-1] * .5; up = rounds(t, s["q1"], on); wide = np.ptp(s["q1"][on]) * 1e3; still = t[-1] < 1; assert not still or wide < .02
+        if not still: g = np.diff(up); assert np.ptp(g) < .03 * g.mean(), f"not in its rhythm yet: {g}"
+        P = 0 if still else float((up[-1] - up[0]) / (len(up) - 1)); at = np.array([t[-1]]) if still else up[-1] - P + P * np.arange(frames) / frames; soft = int(reg[np.argmin(abs(a["x"].reshape(-1, 6).mean(1) - 40) + abs(a["y"].reshape(-1, 6).mean(1) - 20))]); cloth = np.unique(back.reshape(-1, 6)[reg == soft]); mix = {}
+        for k, to, rank in (("ux", 1e3, 5), ("uy", 1e3, 5), ("speed", 1e3, 8), ("svm", 1e-3, 6)):
+            v = np.asarray(a["~" + k], float).reshape(len(t), -1); v = np.where(np.isnan(v), np.asarray(a["~g" + k[1]], float).reshape(v.shape), v) if k[0] == "u" else v; v = np.nan_to_num(v) * to; F = np.stack([(lambda j, r: v[j] * (1 - r) + v[j + 1] * r)(*(lambda j: (j, (x - t[j]) / (t[j + 1] - t[j])))(min(len(t) - 2, int(np.searchsorted(t, x, "right") - 1)))) for x in at]); F = F[:, cloth] if k == "svm" else F
+            W, S_, V = np.linalg.svd(F, full_matrices=False); r = min(rank, len(at)); C, B = W[:, :r] * S_[:r], V[:r]
+            for j in range(r): top = np.abs(B[j]).max() or 1; A[f"{i}{k}{j}"] = B[j] = B[j] / top; C[:, j] *= top
+            mix[k] = [[float(f"{v:.4g}") for v in c] for c in C.T]; err = float(np.abs(C @ B - F).max() / np.abs(F).max()); print(u, k, f"few shapes: {err:.1e}", end="; ")
+        over = lambda v: v[on & (t > up[-1] - P * (len(up) - 1)) & (t <= up[-1])] if not still else v[-1:]
+        runs.append(dict(U=u / 100, round=P, swing=[round(float(f(over(s["q1"]))) * 1e3, 3) for f in (np.min, np.max)], drag=float(f"{np.mean(over(s['q3'])):.4g}"), mix=mix)); print("\n", u, "cm/s:", "at rest" if still else f"{1 / P:.2f} swings a second", runs[-1]["swing"], "mm, drag", runs[-1]["drag"], "N", len(back) // 6, "triangles", n, "nodes")
+    A["c"] = cloth; print("bytes", pack(out("flag.bin"), dict(runs=runs, n=n, frames=frames, soft=soft, edges=loops(json.load(open(os.path.join(D, f"flag{U[0]}.json"))))), A, {q: 8 for q in A if q not in "txyrc"}))
+for f in (bar, post, corner, flag):
     if not only or f.__name__ in only: f()

@@ -21,8 +21,12 @@ def wanted(r):
 
 
 def washed(r):
-    """Is there a steady flow beside a part, which can go another way once the part has moved?"""
-    import yielding; return bool(r.on["flow"]) and not r.clock and not getattr(r.mag, "hard", False) and not r.job.get("contacts") and not yielding.wanted(r) and any(len(q) == 2 and len(q & set(r.planar)) == 1 and q & set(r.solids) for q in map(r.edge_sides, r.seg))
+    """Is there a flow beside a part, which can go another way once the part has moved? Over time it only follows when the two are stepped together (swim)."""
+    return (not r.clock or r.swims) and beside(r)
+
+
+def beside(r):
+    import yielding; return bool(r.on["flow"]) and not getattr(r.mag, "hard", False) and not r.job.get("contacts") and not yielding.wanted(r) and any(len(q) == 2 and len(q & set(r.planar)) == 1 and q & set(r.solids) for q in map(r.edge_sides, r.seg))
 
 
 class Closed(Exception): pass
@@ -41,7 +45,7 @@ class Stream:
 class Shape:
     """The mesh as it lies with the parts moved. Inside a `with` everything that is worked out feels the moved shape."""
     def __init__(self, r):
-        self.r = r; mesh = self.mesh = r.mesh; sp = mesh._space or {}; W = self.W = VectorH1(mesh, order=2); self.g = GridFunction(W); self.depth = 0; self.h = W.ndof // 2; self.nv = nv = mesh.nv; dofs = lambda q, s=W: np.array(list(s.GetDofs(q)), bool)
+        self.r = r; mesh = self.mesh = r.mesh; sp = mesh._space or {}; W = self.W = VectorH1(mesh, order=2); self.g = GridFunction(W); self.speed = GridFunction(W); self.depth = 0; self.h = W.ndof // 2; self.nv = nv = mesh.nv; dofs = lambda q, s=W: np.array(list(s.GetDofs(q)), bool)
         air = [d for d in r.dom if d not in r.solids] + ["~air"]; self.air = mesh.Materials("|".join(air)); self.solid = dofs(r.mats(r.solids)); C = self.C = VectorH1(mesh, order=1); u, v = C.TnT(); self.v = v; B = lambda ids: mesh.Boundaries("|".join(ids))
         still = np.zeros((2, nv), bool); corner = lambda q: dofs(q)[:nv]; still[:, corner(mesh.Materials("~far"))] = True; es = r.job.get("electrostatics") or {}; thin = [e for q in [*es.get("electrodes", []), *es.get("films", [])] for e in q.get("edges", []) if e in r.seg]
         if thin: still[:, corner(B(thin))] = True      # metal foil that lies on no part stays where it was drawn
@@ -53,12 +57,20 @@ class Shape:
             if abs(n[1]) < 1e-9: still[0, on] = True
             elif abs(n[0]) < 1e-9: still[1, on] = True
             else: self.slides.append((B(list(dict.fromkeys(ids))), n))
-        if washed(r):      # the rim of the fluid stays where it is; a straight one may slide along itself
-            inside = {q["id"] for q in sp.get("segs", [])}; wall = {**{e: r.edge_normal_axis(e) if any(e in r.edges_of(q) for q in ("inlet", "outlet", "slip")) else None for e in r.seg}, **{e: "x" for e in r.seg if r.axi and r.on_axis(e)}}
+        self.guided = np.zeros((2, nv), bool); self.span = float(max(np.ptp([p.point[k] for p in self.mesh.vertices]) for k in (0, 1)))
+        if washed(r):      # the rim of the fluid stays where it is; along a straight one the mesh may slide, but where one edge ends and the next begins stays put
+            inside = {q["id"] for q in sp.get("segs", [])}
             for e in r.seg:
                 if e not in inside and len(r.edge_sides(e)) == 1 and r.edge_sides(e) & set(r.fluids):
-                    on = corner(B([e]))
-                    for k in (0, 1): still[k, on] |= wall[e] in (None, "xy"[k])
+                    on = corner(B([e])); n = r.straight(e); ends = {}
+                    for s in r.seg[e]:
+                        for p in (s["pts"][0], s["pts"][-1]): k = tuple(round(q, 6) for q in p); ends[k] = ends.get(k, 0) + 1
+                    if n is None: still[:, on] = True; continue
+                    if abs(n[1]) < 1e-9: still[0, on] = True
+                    elif abs(n[0]) < 1e-9: still[1, on] = True
+                    else: self.slides.append((B([e]), n))
+                    for p, k in ends.items(): still[:, r.vertex(p)] |= k == 1
+            for v, k in r.guides(): self.guided[k, v] = True
         own = self.solid[:nv]; free = ~still & ~own & corner(self.air); self.free = BitArray(C.ndof); self.free.Clear()
         for i in np.flatnonzero(free.ravel()): self.free.Set(int(i))
         self.loose = np.flatnonzero(free.ravel()); self.rules = []; self.gone = 0.0; self.ends = None; self.D = Id(2) + Grad(self.g); self.at = None; self.least = 1.0
@@ -75,6 +87,8 @@ class Shape:
         if self.at is None or self.at[0] is not V: a = np.array(list(V.GetDofs(self.r.mats(self.r.solids))), bool); assert a.sum() == self.solid.sum(); self.at = (V, a)
         return self.at[1]
 
+    def guide(self, f): f[:self.nv][self.guided[0]] = 0; f[self.h:self.h + self.nv][self.guided[1]] = 0      # where a part slides along a wall, the wall stays straight
+
     def follower(self):
         """How the air follows a movement of the parts from the shape the mesh has now: a linear rule."""
         C, v = self.C, self.v; u = C.TrialFunction(); w = self.W.TrialFunction(); q = lambda u: self.size * (InnerProduct(Grad(u), Grad(v)) + InnerProduct(Grad(u), Grad(v).trans)) * dx(definedon=self.air)
@@ -89,7 +103,7 @@ class Shape:
 
     def lay(self, V, d):
         """Put the parts where d says. Returns how much the most squeezed bit of air has left."""
-        f = np.zeros(self.W.ndof); f[self.solid] = d[self.match(V)]; g = self.g.vec.FV().NumPy(); t = time.time(); size = float(np.abs(f).max(initial=0))
+        f = np.zeros(self.W.ndof); f[self.solid] = d[self.match(V)]; self.guide(f); g = self.g.vec.FV().NumPy(); t = time.time(); size = float(np.abs(f).max(initial=0))
         if not self.rules: self.rules = [self.follower()]
         g[:] = sum(self.carry(f / len(self.rules), q) for q in self.rules); self.least = self.left()
         if self.least < .35 and (len(self.rules) == 1 or size > (1.2 if self.least > .24 else 1.02) * self.gone):      # a long way: in steps, each from the shape reached so far. The rules found on the way serve until the parts move a good bit further
@@ -101,6 +115,44 @@ class Shape:
             g[:] = tot; self.least = self.left()
             if self.least > LEAST: self.rules, self.gone = rules, size
         self.r.tick("mesh follows", t); return self.least
+
+    def whole(self):
+        """How much of what fills a bit of a part now was there before it was stretched, so that its weight stays the same."""
+        J = Det(Id(2) - Grad(self.g)) * ((x - self.g[0]) / x if self.r.axi else 1); return self.mesh.MaterialCF({d: J for d in self.r.solids}, default=1)
+
+    def glide(self, V, d, near=1e-7):
+        """The same for a movement that goes on and on, such as a flag that flutters. Where the mesh lies then depends on where the parts are and not on how they got there,
+        and no triangle can turn inside out: the air stands up against it more and more, like rubber that is squeezed. For small movements it is the rule above."""
+        t = time.time(); g = self.g.vec.FV().NumPy(); nv, h, W, C = self.nv, self.h, self.W, self.C; lost = lambda F: Inv(F).trans; F = Id(2) + Grad(self.g)
+        if not hasattr(self, "stand"):
+            w, z = W.TnT(); G = Id(2) + Grad(w); q = self.stand = BilinearForm(W, nonassemble=True); q += (self.size * InnerProduct(G - lost(G), Grad(z))).Compile() * dx(definedon=self.air); self.push = self.g.vec.CreateVector(); self.lean = None
+            for B, n in self.slides: q += 1e6 * self.size * self.size * (w * CF(tuple(n))) * (z * CF(tuple(n))) * ds(definedon=B)
+        def rule():      # how the mesh answers to a small movement from where it is now
+            u, w, v = C.TrialFunction(), W.TrialFunction(), C.TestFunction(); q = lambda u: (self.size * InnerProduct(Grad(u) + lost(F) * Grad(u).trans * lost(F), Grad(v))).Compile() * dx(definedon=self.air); A = BilinearForm(C); A += q(u); M = BilinearForm(trialspace=W, testspace=C); M += q(w)
+            for B, n in self.slides: A += 1e6 * self.size * self.size * (u * CF(tuple(n))) * (v * CF(tuple(n))) * ds(definedon=B)
+            A.Assemble(); M.Assemble(); self.lean = A.mat, A.mat.Inverse(self.free, inverse="sparsecholesky"), M.mat; self.short = A.mat.CreateColVector()
+        f = np.zeros(W.ndof); f[self.solid] = d[self.match(V)]; self.guide(f); goal = f[self.solid]; b = self.push.FV().NumPy(); share = 1.0; lean = self.lean is None
+        while True:
+            if lean: rule(); lean = False
+            was, gone = g.copy(), np.zeros_like(g); gone[self.solid] = goal - g[self.solid]; last = None; ok = not gone.any(); step = self.carry(gone, self.lean) if not ok else gone
+            while not ok:      # everything goes along on a straight line first, as far as no triangle gives way
+                g[:] = was + share * step
+                if share == 1 and np.abs(step).max() < 1e-4 * self.span: break      # next to nothing
+                if self.left() > .3 * min(self.least, 1): break
+                share /= 2
+                if share < .01: g[:] = was; raise Closed(0)
+            for it in range(12):
+                self.stand.Apply(self.g.vec, self.push); r = np.r_[b[:nv], b[h:h + nv]]; q = self.short; q.FV().NumPy()[:] = r; z = (self.lean[1] * q).Evaluate().FV().NumPy(); e = float(np.abs(z).max(initial=0))
+                if not math.isfinite(e) or e > self.span: g[:] = was; raise Closed(0)
+                g[:nv] -= z[:nv]; g[h:h + nv] -= z[nv:]
+                if e < near * self.span: break
+                if last and e > .3 * last: rule(); e = None
+                last = e
+            else: g[:] = was; raise Closed(0)
+            self.least = self.left()
+            if ok or share == 1: break
+            lean = True; share = min(1.0, 2 * share)      # a long way: the next part of it from here
+        self.r.tick("mesh follows", t); return g
 
     def left(self, regions=None):
         q = np.array(Det(self.D)(self.mesh.MapToAllElements(SPOTS, VOL))).reshape(-1, len(SPOTS)).min(1); air = np.array([e.mat not in self.r.solids and e.mat != "~far" for e in self.mesh.Elements(VOL)]) if not hasattr(self, "inair") else self.inair; self.inair = air; return float(q[air].min()) if air.any() else 1.0

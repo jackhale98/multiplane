@@ -112,6 +112,7 @@ class DirectSolver:
     last = None      # whose equations the compiled solver holds now
     still = None      # for a solution, what is small enough to be nothing in each equation: near the end of a search only rounding is left of the right-hand side
     also = None      # stored values that will soon count, though they are zero now
+    aside = False      # leave the compiled solver to others that need it more: for equations that are symmetric, NGSolve's own does as well
     last_ones = slice(0, 0)      # unknowns with next to nothing on the diagonal, better left for the end
     def __init__(self, idx, xy, ties=None):
         self.idx, self.xy, self.perm, self.worst, self.fill, self.pos, self.gone, self.used, self.slow = idx, xy, None, 0.0, 0, None, None, None, FAST is None; self.missed = 3 * self.slow
@@ -149,13 +150,29 @@ class DirectSolver:
             res = 0.0; self.rough = True
         self.worst = max(self.worst, res); self.fill = int(FAST.fill()); return x
 
+    def beside(self, mat, rhs):
+        free = np.zeros(mat.height, bool); free[self.at] = True; b, z, t = mat.CreateColVector(), mat.CreateRowVector(), mat.CreateColVector()
+        try: inv = mat.Inverse(BitArray([bool(q) for q in free]), inverse="sparsecholesky")
+        except Exception: return None
+        def own(q):
+            v = b.FV().NumPy(); v[:] = 0; v[self.at] = q; top = float(np.abs(q).max(initial=0)); z.data = inv * b
+            for _ in range(4):
+                t.data = b - mat * z; e = float(np.abs(t.FV().NumPy()[self.at]).max(initial=0))
+                if e <= 1e-12 * top: break
+                t.FV().NumPy()[~free] = 0; z.data += inv * t
+            self.off = e / top if top else 0.0; return z.FV().NumPy()[self.at].copy()
+        x = own(np.ascontiguousarray(rhs[self.at], dtype=float))
+        if not self.off < 1e-7: return None
+        self.own, self.worst = own, max(self.worst, self.off); return x
+
     def again(self, rhs, step=False):      # another right-hand side for the matrix solved last. step: the next one on the way to a balance
         if self.fold: return self.fold.out(self.again_(self.fold.next(rhs, step)), step)
         return self.again_(rhs)
     def again_(self, rhs):
         b = np.ascontiguousarray(rhs[self.at], dtype=float)
         if self.slow: return self.redo(b)
-        if DirectSolver.last is not self: raise RuntimeError("the solver has moved on to other equations")
+        if DirectSolver.last is not self and not self.own: raise RuntimeError("the solver has moved on to other equations")
+        if self.own: return self.own(b)
         x = np.empty(len(b)); res = FAST.again(b, x)
         if not 0 <= res < (ROUGH if self.rough else 1e-7): raise EngineError("singular", "The equations have no unique solution. Something is not held or not connected.")
         return x
@@ -163,7 +180,12 @@ class DirectSolver:
     def solve(self, mat, rhs, step=True):
         if self.fold: return self.fold.out(self.solve_(*self.fold.into(mat, rhs, step)), step)
         return self.solve_(mat, rhs)
+    own = None
     def solve_(self, mat, rhs):
+        if self.aside:
+            x = self.beside(mat, rhs)
+            if x is not None: return x
+            self.own = None
         if self.missed < 3:      # missing once may be bad luck
             x = self.fast(mat, rhs); self.slow = x is None; self.missed = self.missed + 1 if self.slow else 0
             if not self.slow: return x
@@ -229,6 +251,7 @@ def build_mesh(job, scale=1.0):
         if d.get("h"): geo.SetDomainMaxH(i, min(h, d["h"] * MM * scale))
     for b in job["bcs"]:      # small triangles where a single point is pushed or held
         for p in b.get("points", []): fine.RestrictH(p[0] * MM, p[1] * MM, 0, h / 8)
+    for x, y, e in job["mesh"].get("spots") or []: fine.RestrictH(x * MM, y * MM, 0, e * MM * scale)      # where swirls form
     for q in job.get("refs") or []:
         for p in q.get("points") or []: fine.RestrictH(p[0] * MM, p[1] * MM, 0, h / 8)
     big = h
@@ -272,7 +295,12 @@ class Smooth:
     """The closest smooth field over some regions: what is drawn, and what the error is judged by. shape: the field lives on parts that have moved."""
     def __init__(self, ids, dim, mesh, cf, rules=None, shape=None):
         self.shape = shape; cf = cf if shape is None else [cf[i] * Det(Id(2) - Grad(shape.g)) for i in range(dim)]      # still summed over the shape as drawn
-        D = mesh.Materials("|".join(ids)); H = H1(mesh, order=2, definedon=D); u, v = H.TnT(); self.M = BilinearForm(u * v * dx(definedon=D), symmetric=True).Assemble(); self.inv = self.M.mat.Inverse(H.FreeDofs(), inverse="sparsecholesky"); self.f = [LinearForm(cf[i] * v * (dx(definedon=D, intrules=rules) if rules else dx(definedon=D))) for i in range(dim)]; self.g = [GridFunction(H) for _ in range(dim)]; self.again()
+        D = mesh.Materials("|".join(ids)); H = H1(mesh, order=2, definedon=D); u, v = H.TnT(); self.M = BilinearForm(u * v * dx(definedon=D), symmetric=True).Assemble(); self.inv = self.M.mat.Inverse(H.FreeDofs(), inverse="sparsecholesky"); self.f = [self.term(cf[i], v, dx(definedon=D, intrules=rules) if rules else dx(definedon=D)) for i in range(dim)]; self.g = [GridFunction(H) for _ in range(dim)]; self.again()
+    def term(self, c, v, d):
+        try: return LinearForm(c * v * d)
+        except Exception as e:      # a stress that is nothing everywhere, as the one across a slice that doesn't thin when it stretches, folds away
+            if "TestFunction" not in str(e): raise
+            return LinearForm(Parameter(0.0) * v * d)
     def again(self):
         for f, g in zip(self.f, self.g):
             with self.shape or contextlib.nullcontext(): f.Assemble()
@@ -282,8 +310,8 @@ class Smooth:
 
 class Run:
     def __init__(self, job, log=lambda *a: None):
-        self.job, self.log, self.t0, self.time = job, log, time.time(), {}; self._own = self.twin = self.contact = self.metal = self.life = None; self.press = Parameter(1.0); self.odds = []; self.calm = False; self.judge = None; self.clock = None; self.smooth = []; self.brisk = 0.0; self.frozen = False; self.still = None; self.rate = None; self.mp = None      # frozen: one moment of a longer story
-        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0; self.partners = []; self.est = None; self.shape = self.pair = self.stream = None; self.flowed = False      # partners: fields that take turns with the temperature
+        self.job, self.log, self.t0, self.time = job, log, time.time(), {}; self._own = self.twin = self.contact = self.metal = self.life = self.sought = None; self.press = Parameter(1.0); self.odds = []; self.calm = False; self.judge = None; self.clock = None; self.smooth = []; self.brisk = 0.0; self.frozen = False; self.still = None; self.rate = None; self.mp = None      # frozen: one moment of a longer story
+        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0; self.partners = []; self.est = None; self.shape = self.pair = self.stream = None; self.flowed = self.swims = False      # partners: fields that take turns with the temperature
         self.dom = {d["id"]: d for d in job["domains"]}
         ph = job["physics"]
         kind = lambda k: [d["id"] for d in job["domains"] if d["mat"]["kind"] == k]
@@ -515,6 +543,7 @@ class Run:
         vol, fixed, moving_, rest_ = none, none, none, none       # everything; what never changes from step to step; what has to be redone in every step
         clock = None if self.coarse or self.frozen else self.clock; loads = None; live = False; late = lambda *q: clock is not None and any(uses(v, "t") for v in q)      # loads: what changes with time but not with the solution
         hot = lambda ids, *props: on["heat"] and any(uses(self.dom[d]["mat"].get(q_), "T") for d in ids for q_ in props)
+        swims = self.swims and clock is not None; went = self.shape.speed if swims else 0      # the mesh goes along with parts that move, at this speed: what counts for a flow is how much faster than that it is
         def add(term, still, timed=False, keep=None):      # keep: what is left of this term, and whether it stays the same, once the flow is a given
             nonlocal vol, fixed, moving_, loads, live, rest_
             vol += term
@@ -522,11 +551,11 @@ class Run:
                 if not keep: return
                 term, still = keep[0](), keep[1]
             rest_ += term
-            if not still: moving_ += term; live = True
+            if not still or swims: moving_ += term; live = True
             elif timed: loads = term if loads is None else loads + term
             else: fixed += term
         # a flow that has settled, and that neither heat nor time touches, is worked out once; only the rest is followed over time
-        kept = self.kept = clock is not None and (on["flow"] or on["axial"]) and not hot(self.planar + self.axial, "mu") and not (on["flow"] and (not (clock.settled.get("flow") or clock.settled.get("heat")) or on["heat"] and any(self.job.get("gravity", (0, 0))) or late(*(b.get(q_) for b in self.bcs("inlet") for q_ in ("U",)), *(b.get("p") for b in self.bcs("outlet")), *(b.get("U") for b in self.bcs("movingwall")))))
+        kept = self.kept = clock is not None and not swims and (on["flow"] or on["axial"]) and not hot(self.planar + self.axial, "mu") and not (on["flow"] and (not (clock.settled.get("flow") or clock.settled.get("heat")) or on["heat"] and any(self.job.get("gravity", (0, 0))) or late(*(b.get(q_) for b in self.bcs("inlet") for q_ in ("U",)), *(b.get("p") for b in self.bcs("outlet")), *(b.get("U") for b in self.bcs("movingwall")))))
         def I(cf, D=None, order=5):
             """One compiled integrator per physical term with a fitted quadrature order. Merging the terms into
             one form is ~15x slower to linearise."""
@@ -535,7 +564,7 @@ class Run:
         def addb(kind, edges, term, still=True, timed=False):
             nonlocal fixed, moving_, loads, live
             t_ = term * ds(definedon=self.bnd(edges)); neu.setdefault(kind, []).append((edges, t_, term))
-            if not still: moving_ += t_; live = True
+            if not still or swims: moving_ += t_; live = True
             elif timed: loads = t_ if loads is None else loads + t_
             else: fixed += t_
         least, most = Parameter(-1e30), Parameter(1e30); feels = any(uses(self.dom[d]["mat"].get(q_), "T") for d in self.dom for q_ in ("k", "mu", "cp", "sigma")) if on["heat"] else False
@@ -574,7 +603,8 @@ class Run:
             varmu = self.varmu = any(uses(self.dom[d]["mat"].get("mu"), "T") for d in self.planar)
             visc = 2 * mu * InnerProduct(Sym(Grad(u)), Sym(Grad(v))) if varmu else mu * InnerProduct(Grad(u), Grad(v))
             hoop = lambda a: a[0] / x if self.axi else 0
-            add(I(lam * rho * (InnerProduct(Grad(u) * u, v) + 0.5 * (div(u) + hoop(u)) * InnerProduct(u, v)) * w, F), False, keep=False)
+            past = u - went if swims else u
+            add(I(lam * rho * (InnerProduct(Grad(u) * past, v) + 0.5 * (div(u) + hoop(u)) * InnerProduct(u, v)) * w, F), False, keep=False)
             add(I(visc * w, F), not hot(self.planar, "mu")); add(I((-p * (div(v) + hoop(v)) - q * (div(u) + hoop(u))) * w, F), True)
             # grad-div term: zero for the true solution, but it keeps the discrete flow from leaking mass, which
             # otherwise shows up as a false heat source once the flow carries heat
@@ -584,15 +614,15 @@ class Run:
             if on["heat"]:
                 cp = self.prop("cp", Tm); beta = self.prop("beta"); Tref = float(self.job.get("Tref", 20)); uo = G["u"]
                 if self.driven(): add(I(-lam * self.sheared(u, mu) * s * w, self.mats(self.driven()), 4), False, keep=(lambda: I(-self.sheared(uo, mu) * s * w, self.mats(self.driven()), 4), True))      # shearing a fluid warms it
-                conv = rho * cp * (u * grad(Tv)); conv0 = rho * cp * (uo * grad(Tv)); div0 = Grad(uo)[0, 0] + Grad(uo)[1, 1] + hoop(uo)
+                conv = rho * cp * (past * grad(Tv)); conv0 = rho * cp * (uo * grad(Tv)); div0 = Grad(uo)[0, 0] + Grad(uo)[1, 1] + hoop(uo)
                 T0 = self.expr(self.bcs("inlet")[0]["T"]) if self.bcs("inlet") and self.bcs("inlet")[0].get("T") is not None else CF(Tref)
                 add(I((conv + 0.5 * rho * cp * (div(u) + hoop(u)) * (Tv - T0)) * s * w, F), False, keep=(lambda: I((conv0 + 0.5 * rho * cp * div0 * (Tv - T0)) * s * w, F), not hot(self.planar, "cp")))      # energy-preserving form
                 if any(self.job.get("gravity", (0, 0))): add(I(lam * rho * beta * (Tv - Tref) * (gvec * v) * w, F, 4), True)
                 # Streamline stabilisation for heat, switched on only where the mesh under-resolves the
                 # thermal layer (cell Peclet > 1), so it never blurs a resolved solution.
-                h = specialcf.mesh_size; sp_ = sqrt(InnerProduct(uo, uo) + 1e-30)
+                by = uo - went if swims else uo; h = specialcf.mesh_size; sp_ = sqrt(InnerProduct(by, by) + 1e-30)
                 al = self.prop("k", G["T"]) / (rho * self.prop("cp", G["T"]) + 1e-300); Pe = sp_ * h / (4 * al); on_ = IfPos(Pe - 1, (1 - 1 / Pe) ** 2, 0)
-                add(I(on_ * h / (4 * sp_) * conv * (u * grad(s)) * w, F, 4), False, keep=(lambda: I(on_ * h / (4 * sp_) * conv0 * (uo * grad(s)) * w, F, 4), not hot(self.planar, "k", "cp")))
+                add(I(on_ * h / (4 * sp_) * conv * (past * grad(s)) * w, F, 4), False, keep=(lambda: I(on_ * h / (4 * sp_) * conv0 * (uo * grad(s)) * w, F, 4), not hot(self.planar, "k", "cp")))
             for b in self.bcs("inlet") * bool(on["heat"]):
                 # Heat enters with the fluid, not by itself. Holding the edge at the temperature of the fluid would let heat leak out backwards where
                 # a hot wall begins right there, and the finer the mesh, the more.
@@ -616,7 +646,7 @@ class Run:
             add(I((self.per(lambda d: d["c"]["drive"] != "drop") * (sp - self.per("U")) + self.per(lambda d: d["c"]["drive"] == "drop") * (drop - self.per("G0"))) * g_ * w, R_, 3), True)
             if self.wild: add(I(mt * grad(sp) * grad(z) * w, wild, 7), False, keep=False); mt0 = self.eddy(G["W"], G["G"], mu) if kept else None
             both = [r for r in self.axial if r in self.planar]      # carried round by the flow in the page as well
-            if both: add(I(rho * (U["u"] * grad(sp) + 0.5 * div(U["u"]) * sp) * z * w, self.mats(both)), False, keep=False)
+            if both: add(I(rho * ((U["u"] - went if swims else U["u"]) * grad(sp) + 0.5 * div(U["u"]) * sp) * z * w, self.mats(both)), False, keep=False)
             if on["heat"]:
                 cp, warm, r_ = self.prop("cp", Tm), U["S"], W["S"]; rc = rho * cp * sp      # the fluid's average temperature is known here: what it had on entry plus the warming on the way
                 add(I(-mu * InnerProduct(grad(sp), grad(sp)) * W["T"] * w, R_, 4), False, keep=(lambda: I(-mu * InnerProduct(grad(G["W"]), grad(G["W"])) * W["T"] * w, R_, 4), True))
@@ -775,7 +805,12 @@ class Run:
             else:
                 if on["heat"]: tv = G["T"].vec.FV().NumPy(); tv[:] = 0; tv[:nv][np.array(list(spaces[names.index("T")].GetDofs(self.mats(list(self.dom)))), bool)[:nv]] = float(self.job.get("Tref", 20))
                 if on["flow"]: uv = G["u"].vec.FV().NumPy(); uv[:] = 0
-                if kept or on["flow"] and clock.settled.get("flow"): self.already()
+                if kept or on["flow"] and clock.settled.get("flow"):
+                    try: self.already()
+                    except EngineError as e:      # flow and parts that settle together may still find each other
+                        if not (swims and e.code == "unsettled" and (clock.settled.get("structure") or not clock.inertia)): raise
+                        self.sought = e
+            if swims: import swim; swim.begin(self, gf, level)
             if kept:
                 for k_, (_, lvl) in (self.p0.items() if on["flow"] else ()): vec[rng["p"].start + self.pdofs[k_]] -= lvl
                 for n in ("u", "p", "W", "G"):
@@ -791,16 +826,21 @@ class Run:
             if on["flow"]: self.brisk = max([0.0] + [clock.top(b["U"]) for b in self.bcs("inlet") + self.bcs("movingwall")])
             self.set_gd(); ih = Parameter(1.0); old = GridFunction(X); O = dict(zip(names, old.components if len(spaces) > 1 else (old,))); mh = BilinearForm(X); mh += none; ml = BilinearForm(X); ml += none; warmcp = on["heat"] and any(uses(self.dom[d]["mat"].get("cp"), "T") for d in self.dom); part = self.part.get("definedon")
             if on["heat"]:
-                store = lambda T_: self.prop("rho") * self.prop("cp", T_); mh += I(store(G["T"]) * Tt * W["T"] * w, part)
-                if warmcp: a += I(ih * store(Tt) * (Tt - O["T"]) * W["T"] * w, part)
+                whole = self.shape.whole() if swims else 1      # a part that is stretched still weighs the same
+                store = lambda T_: self.prop("rho") * whole * self.prop("cp", T_); mh += I(store(G["T"]) * Tt * W["T"] * w, part)
+                if warmcp or swims: a += I(ih * store(Tt) * (Tt - O["T"]) * W["T"] * w, part)
                 else: ml += I(store(None) * Tt * W["T"] * w, part)
-                if on["flow"]: cpn = self.prop("cp", G["T"]); up = on_ * h / (4 * sp_) * rho * cpn * ((uo if kept else u) * grad(W["T"])) * w; mh += I(on_ * h / (4 * sp_) * rho * cpn * Tt * (uo * grad(W["T"])) * w, F, 4)
+                if on["flow"]: cpn = self.prop("cp", G["T"]); up = on_ * h / (4 * sp_) * rho * cpn * ((uo if kept else past) * grad(W["T"])) * w; mh += I(on_ * h / (4 * sp_) * rho * cpn * Tt * (by * grad(W["T"])) * w, F, 4)
                 if on["flow"] and kept and not warmcp: ml += I(Tt * up, F, 4)
                 elif on["flow"]: a += I(ih * (Tt - O["T"]) * up, F, 4)
-            if on["flow"]: q_ = rho * InnerProduct(u, v) * w; ml += I(q_, F); mh += I(q_, F)
+            if on["flow"]:
+                q_ = rho * InnerProduct(u, v) * w; mh += I(q_, F)
+                if swims: a += I(ih * rho * InnerProduct(u - O["u"], v) * w, F)
+                else: ml += I(q_, F)
             ld = None
             if loads is not None: ld = BilinearForm(X); ld += none; ld += loads
             run = march.Fields(self, gf=gf, rng=rng, names=names, free=free, S=S, a=a if live or warmcp else None, fix=fix, loads=ld, ml=ml, mh=mh, hotmass=warmcp or bool(on["flow"] and on["heat"] and (not kept or hot(self.planar, "k"))), old=old, ih=ih, bounds=bounds, timed=any(uses(b.get(k), "t") for b in self.job["bcs"] if b["kind"] in ("temperature", "voltage", "inlet", "movingwall") for k in b), floor=floor)
+            if swims: self.march = dict(run=run, mass=mh, hot=True, level=level, vec=vec, names=names, done=done); return
             t_, X_, dX_ = run.run(vec.copy()); done(); self.march = dict(t=t_, X=X_, rate=dX_, mass=mh, hot=run.hotmass, level=level, vec=vec, names=names, first=clock.first); return
         def reflow():      # once more, with the parts where they are by now
             was_ = vec.copy()
@@ -1149,6 +1189,26 @@ class Run:
                 out.append((I, EngineError("unsupported", f"{who} is free to {' and '.join(loose)}. Add a fixed or roller support.", at=[float(o[0] / MM), float(o[1] / MM)])))
         return out
 
+    def vertex(self, p):      # the corner of a triangle at a drawn point
+        if not hasattr(self, "_at") or self._at[0] is not self.mesh or len(self._at[1]) != self.mesh.nv: self._at = self.mesh, np.array([q.point[:2] for q in self.mesh.vertices])
+        return int(np.argmin(((self._at[1] - np.array(p[:2], float) * MM) ** 2).sum(1)))
+    def straight(self, e):
+        """The direction across an edge, if it is straight."""
+        a, b = (np.array(p, float) for p in (self.seg[e][0]["pts"][0], self.seg[e][0]["pts"][-1])); n = np.array([-(b - a)[1], (b - a)[0]]) / max(np.hypot(*(b - a)), 1e-300); size = max(float(np.hypot(*(np.array(p) - a))) for s in self.seg[e] for p in s["pts"])
+        return n if all(abs(float(n @ (np.array(p) - a))) < 1e-6 * size for s in self.seg[e] for p in s["pts"]) else None
+    def guides(self):
+        """Where a part ends on a straight wall of the fluid, it slides along it: across the wall, neither lets the fluid through nor is pushed by what presses on the wall."""
+        if hasattr(self, "_gd") and self._gd[0] is self.mesh and self._gd[1] == self.mesh.nv: return self._gd[2]
+        out = []; free = [q for q in self.seg if len(self.edge_sides(q)) == 2 and len(self.edge_sides(q) & set(self.planar)) == 1 and self.edge_sides(q) & set(self.solids)]; ends = {}
+        for q in free:
+            for s in self.seg[q]:
+                for p, z in ((s["pts"][0], s["pts"][1]), (s["pts"][-1], s["pts"][-2])): ends.setdefault(tuple(round(c, 6) for c in p), []).append(np.array(z, float) - np.array(p, float))
+        for e in self.seg:
+            if len(self.edge_sides(e)) != 1 or not self.edge_sides(e) & set(self.planar) or e in self.edges_of("inlet") + self.edges_of("outlet"): continue
+            n = self.straight(e); k = None if n is None else 0 if abs(n[1]) < 1e-9 else 1 if abs(n[0]) < 1e-9 else None
+            if k is not None: out += [(self.vertex(p), k) for s in self.seg[e] for p in (s["pts"][0], s["pts"][-1]) for z in ends.get(tuple(round(c, 6) for c in p), []) if abs(z @ n) > .5 * np.hypot(*z)]
+        self._gd = self.mesh, self.mesh.nv, sorted(set(out)); return self._gd[2]
+
     def fluid_load(self):
         """Consistent nodal traction the fluid puts on solids: minus the fluid-side momentum residual."""
         r = self.vol_residual(); f = np.zeros(self.V.ndof); u = r[self.rng["u"]]
@@ -1157,13 +1217,16 @@ class Run:
             # fluid and solid spaces number their dofs differently, but both run through the shared edge's
             # vertices, then its edges, in the same order
             if self._own: self.twin.wall(self, e, f, u)
-            else: to, fr = (np.array(list(sp_.GetDofs(self.bnd(e))), bool) for sp_ in (self.V, self.G["u"].space)); assert to.sum() == fr.sum(); f[to] = -u[fr]
+            else: to, fr = (np.array(list(sp_.GetDofs(self.bnd(e))), bool) for sp_ in (self.V, self.G["u"].space)); assert to.sum() == fr.sum(); f[to] = -u[fr]; f[[v + k * (self.V.ndof // 2) for v, k in self.guides()]] = 0
         return f
 
     def vol_residual(self):
         if not hasattr(self, "_vr"):
             gf = self.gvec(); r = gf.CreateVector()
-            def of(terms): b = BilinearForm(self.X); b += terms; b.Apply(gf, r); return r.FV().NumPy().copy()
+            def of(terms):
+                b = BilinearForm(self.X); b += terms
+                with self.aflow(): b.Apply(gf, r)
+                return r.FV().NumPy().copy()
             if self.rest is None: q = of(self.vol)
             else:      # the flow is a given: its own part stays as it was
                 if not hasattr(self, "_vf"): self._vf = of(self.vol)
@@ -1502,6 +1565,8 @@ class Run:
             if self.on["axial"]: src += sum(c["drop"] * c["flow"] for c in self.channels())
             out["heat"] = {"generated": float(src), "into": {k: float(v) for k, v in into.items()}}
             if self.rate is not None: out["heat"]["stored"] = float(self.rate[self.rng["T"]][:self.mesh.nv].sum())      # what warming up takes
+            if self.rate is not None and self.swims:      # and what comes of the fluid's corner of the mesh growing or shrinking
+                g = self.shape.speed; out["heat"]["stored"] += float(Integrate(self.prop("rho") * self.prop("cp", self.G["T"]) * (self.G["T"] - float(self.job.get("Tref", 20))) * (Trace(Grad(g)) + (g[0] / x if self.axi else 0)) * self.w * dx(definedon=self.mats(self.planar)), self.mesh))
             if self.on["axial"]: out["heat"]["carriedOut"] = float(sum(c["heat"] for c in self.channels()))
             if self.on["flow"]:
                 n = specialcf.normal(2); T0 = float(self.job.get("Tref", 20)); c = out["heat"].get("carriedOut", 0.0) - sum(out["heat"]["into"].pop(b["id"], 0.0) for b in self.bcs("inlet"));      # what comes in counts at the temperature it comes with
@@ -1537,6 +1602,8 @@ class Run:
                     continue
                 q = self.scales(g); D = self.mats(g); w_ = [e for e in self.walls if self.edge_sides(e) & set(g)]; A = q["L"] ** 2; per = Integrate(CF(1) * ds(definedon=self.bnd(w_)), self.mesh) if w_ else q["L"]
                 Dh = 4 * A / max(per, 1e-30); sp_ = self.arr["speed"].reshape(len(self.elreg), -1)[np.isin(self.elreg, [i for i, d in enumerate(self.job["domains"]) if d["id"] in g])]; um = float(np.nanmax(sp_)); Re = q["rho"] * um * Dh / q["mu"]
+                es = [e for e in self.edges_of("inlet") if self.edge_sides(e) & set(g)]
+                if es and not self.axi: Re = min(Re, 2 * q["rho"] * abs(float(Integrate(self.G["u"] * n * ds(definedon=self.bnd(es)), self.mesh))) / q["mu"])      # between two walls it is the average speed that counts, and that times the distance is the same all along
                 if best is None or Re / 2000 > best["Re"] / best.get("most", 2000): best = dict(Re=float(Re), Dh=float(Dh / MM), umax=um)
             out["flow"].update(best)
         return out

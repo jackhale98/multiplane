@@ -54,6 +54,20 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
   </div>
 </section>
 
+<section id="flag">
+  <div class="text">
+    <h2>A soft flag in a stream of oil</h2>
+    <p>The flag is silicone, 2 mm thick, and it’s fixed to a round post. In slow oil it hangs still. Make the oil faster and it starts to swing, and it doesn’t stop.</p>
+    <p>The oil pushes the flag, and the moving flag changes where the oil can go. Multiplane solves the two together at every step in time. The swing is played 12 times slower. Bright oil is fast, and the bright parts of the flag carry the most stress.</p>
+  </div>
+  <div class="ctl">
+    <label class="slide"><span>Speed of the oil</span><output id="oilv" for="oil">0.20 m/s</output><input id="oil" type="range" min="0" max="4" step="1" value="3"></label>
+    <dl class="row"><div><dt>Tip swings</dt><dd id="f-tip">±3.1 mm</dd></div><div><dt>Swings a second</dt><dd id="f-rate">5.5</dd></div><div><dt>Total drag</dt><dd id="f-drag">39 mN</dd></div></dl>
+    <p class="acts"><button id="wave" type="button">Pause</button><a class="alt" href="app.html#example=flag">Open in the app</a></p>
+  </div>
+  <canvas role="img" aria-label="A channel seen from the side. Oil flows past a round post, and the soft flag behind the post swings up and down in it."></canvas>
+</section>
+
 <section id="planes">
   <div class="text">
     <h2>A water-cooled busbar</h2>
@@ -121,10 +135,11 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
   <dl>
     <div><dt>Structure</dt><dd>Plane stress, plane strain, axisymmetric parts and plates in bending. Contact with friction, yielding, large deflection, buckling, natural frequencies, fatigue life.</dd></div>
     <div><dt>Heat</dt><dd>Conduction, convection, radiation, heating by electric current, and thermal stress.</dd></div>
-    <div><dt>Flow</dt><dd>Laminar flow in the plane of the drawing, natural convection, and laminar or turbulent flow in channels that run through the page.</dd></div>
+    <div><dt>Flow</dt><dd>Laminar flow in the plane of the drawing, natural convection, and laminar or turbulent flow in channels that run through the page. Soft parts bend or flutter in the stream, and the flow follows them.</dd></div>
     <div><dt>Electricity</dt><dd>Current in conductors. Electric fields, charge and capacitance between electrodes.</dd></div>
     <div><dt>Magnetism</dt><dd>Coils, permanent magnets, saturating steel, alternating currents, and the force on moving parts.</dd></div>
     <div><dt>Over time</dt><dd>Warming up and cooling down, vibration, unsteady flow, and loads given as a formula of time.</dd></div>
+    <div><dt>Results</dt><dd>Colours on the moved shape, for the whole drawing or for one part. Runs over time that you can play back, with a chart for every measurement.</dd></div>
     <div><dt>Parameter studies</dt><dd>Sweeps, optimisation, measurements with targets, and mesh convergence checks.</dd></div>
     <div><dt>Files</dt><dd>Imports DXF and SVG drawings. Exports CalculiX input files, so you can check a result with another solver.</dd></div>
   </dl>
@@ -165,6 +180,7 @@ if ((matchMedia('(display-mode:standalone)').matches || navigator.standalone) &&
     <li><a href="app.html#example=ring"><svg viewBox="0 0 180 104" aria-hidden="true"><path d="M88.9 41.1L96.5 41.1L96.5 32.4L88.9 32.4Z" fill="#b9c4cf"/><path d="M88.9 90.1L104.2 90.1L104.2 46.6L88.9 46.6Z" fill="#c97b4a"/><path d="M75.8 101L86.7 101L86.7 3L75.8 3Z" fill="#7f93a8"/></svg><b>Jumping ring</b><span>Magnetics</span></a></li>
     <li><a href="app.html#example=billet"><svg viewBox="0 0 180 104" aria-hidden="true"><path d="M96.5 84.7L106.3 84.7L106.3 19.3L96.5 19.3Z" fill="#c97b4a"/><path d="M73.7 101L90 101L90 3L73.7 3Z" fill="#8d99ae"/></svg><b>Induction heater</b><span>Magnetics, Heat</span></a></li>
     <li><a href="app.html#example=post"><svg viewBox="0 0 180 104" aria-hidden="true"><path d="M44.5 53.3L44.4 52L44 50.8L43.4 49.6L42.5 48.6L41.5 47.8L40.4 47.2L39.7 46.9L38.5 46.7L37.8 46.6L37.1 46.7L35.9 46.9L35.2 47.2L34.1 47.8L33.1 48.6L32.6 49.1L31.9 50.2L31.4 51.4L31.1 52.7L31.1 54L31.4 55.3L31.9 56.5L32.6 57.6L33.1 58.1L34.1 58.9L35.2 59.5L35.9 59.7L37.1 60L38.5 60L39.7 59.7L40.4 59.5L41.5 58.9L42.5 58.1L43 57.6L43.7 56.5L44.2 55.3L44.4 54.6L44.5 53.3Z"/><path d="M3 89.5L177 89.5L177 14.5L3 14.5ZM44.5 53.3L44.5 54L44.2 55.3L43.7 56.5L43 57.6L42.5 58.1L41.5 58.9L40.4 59.5L39.7 59.7L38.5 60L37.8 60L36.5 59.9L35.2 59.5L34.1 58.9L33.1 58.1L32.6 57.6L31.9 56.5L31.4 55.3L31.2 54.6L31.1 53.3L31.2 52L31.6 50.8L32.2 49.6L33.1 48.6L34.1 47.8L35.2 47.2L35.9 46.9L37.1 46.7L37.8 46.6L38.5 46.7L39.7 46.9L40.4 47.2L41.5 47.8L42.5 48.6L43 49.1L43.7 50.2L44.2 51.4L44.5 52.7Z" fill="#cfe6f2"/></svg><b>Warm post in a breeze</b><span>Flow, Heat</span></a></li>
+    <li><a href="app.html#example=flag"><svg viewBox="0 0 180 104" aria-hidden="true"><path d="M33.9 51.4L34.1 52.4L34 53.4L77.4 53.9L77.4 51.4Z" fill="#cf6f6a"/><path d="M33.9 53.9L34.1 52.9L34 51.9L33.8 50.8L33.3 49.7L32.6 48.7L31.8 47.8L30.8 47.1L29.6 46.7L28.4 46.4L27.2 46.4L26 46.7L24.9 47.1L23.9 47.8L23 48.7L22.4 49.7L21.9 50.8L21.7 52L21.7 53.2L21.9 54.4L22.4 55.5L23 56.6L23.9 57.4L24.9 58.1L26 58.6L27.2 58.8L28.4 58.8L29.1 58.7L30.2 58.4L31.3 57.8L32.2 57L33 56.1L33.6 55Z"/><path d="M3 77.5L177 77.5L177 26.5L3 26.5ZM33.9 53.9L33.6 55L33 56.1L32.2 57L31.3 57.8L30.2 58.4L29.1 58.7L28.4 58.8L27.2 58.8L26 58.6L24.9 58.1L23.9 57.4L23 56.6L22.4 55.5L21.9 54.4L21.7 53.2L21.7 52L21.9 50.8L22.4 49.7L23 48.7L23.5 48.2L24.4 47.5L25.5 46.9L26.6 46.5L27.8 46.4L29.1 46.5L30.2 46.9L31.3 47.4L32.2 48.2L33 49.1L33.6 50.2L33.9 51.4L77.4 51.4L77.4 53.9Z" fill="#e7dba6"/></svg><b>Fluttering flag</b><span>Flow, Structure</span></a></li>
     <li><a href="app.html#example=hook"><svg viewBox="0 0 180 104" aria-hidden="true"><path d="M154.7 63.3L175.8 63.3L176.5 63.1L176.9 62.5L177 31.8L152.7 31.8L152.7 61.3L152.9 62.1L153.3 62.7L154 63.2Z" fill="#b9c4cf"/><path d="M3 72.2L148.7 72.2L133.1 56.6L132.4 56.2L131.7 56L125.6 56L124.9 56.3L124.4 56.9L124.4 61.7L124.3 62.4L124 63.1L123.5 63.6L122.9 64L122.2 64.1L3 64.1Z" fill="#d9c9a3"/></svg><b>Snap hook</b><span>Structure</span></a></li>
     <li><a href="app.html#example=struck"><svg viewBox="0 0 180 104" aria-hidden="true"><path d="M88.1 101L91.9 101L91.9 75.9L92.2 75.2L92.8 74.8L96.2 74.8L96.2 3L93.1 3L93.1 66.7L92.8 67.4L92.2 67.8L88.1 67.8L87.4 67.6L87 67L86.9 3L83.8 3L83.8 74.8L86.9 74.8L87.6 75L88 75.6Z" fill="#8d99ae"/></svg><b>Struck tuning fork</b><span>Structure</span></a></li>
   </ul><!-- /examples -->

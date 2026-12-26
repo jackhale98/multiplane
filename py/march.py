@@ -48,27 +48,32 @@ class Clock:
 class Shut(Exception): """A gap has closed, and what comes after isn't worked out."""
 
 
-def march(clock, u, stage, judge, label, alg=None, opening=True, each=None, ready=None, mark=None, exact=False):
+def march(clock, u, stage, judge, label, alg=None, opening=True, each=None, ready=None, mark=None, exact=False, ahead=None):
     """From time 0 to the end. stage(before, h, t, guess) gives the solution of one stage; judge(error, u) the size of an error, 1 being
     just acceptable. Returns the kept moments with the solution and its rate at each. exact: a step ends at every one of them, for something that
-    moves so far that a smooth curve between two steps misses by more than it is strained."""
+    moves so far that a smooth curve between two steps misses by more than it is strained. ahead: every stage starts from how the rates have been changing,
+    which saves work where each look at the equations is dear. ahead is called when a step goes over a jump that no step is short enough for."""
     t, end = 0.0, clock.end; stops = [*clock.stops, end]; want = clock.times; times, sol, rate = [], [], []; hmax = clock.hmax; steps = back = 0; h = JUMP * end; k0 = None; fresh = True; at = 1; hist = []; zero = np.zeros_like(u); told = 0
-    first = u.copy(); u = u.copy(); alg = np.zeros(len(u), bool) if alg is None else alg
+    first = u.copy(); u = u.copy(); bend = tried = None; flat = 0; alg = np.zeros(len(u), bool) if alg is None else alg
     while t < end * (1 - 1e-12):
         stop = next(s for s in stops if s > t * (1 + 1e-12) + 1e-14 * end); must = stop; past = [s for s in want if s > t * (1 + 1e-12) + 1e-14 * end] if exact else []; stop = min(stop, past[0]) if past else stop; left = stop - t; h = min(h, hmax)
         if h >= left * .999: h, land = left, True
+        elif past and ahead and h > left / 6: h, land = left / math.ceil(left / h * .999), False      # even steps from one kept moment to the next, so that the equations of one serve the others
         elif h > .5 * left: h, land = .5 * left, False
         else: land = False
         t1 = stop if land else t + h; ok = True
         try:
             if ready: ready(u, t)
-            g = GAM * h; U1 = stage(u, g, t + g, u + (g * k0 if k0 is not None else 0)); k1 = (U1 - u) / g; b = u + h * A21 * k1; U2 = stage(b, g, t + C[1] * h, b + g * k1); k2 = (U2 - b) / g
-            b = u + h * (B1 * k1 + B2 * k2); U3 = stage(b, g, t1, b + g * k2); k3 = (U3 - b) / g; e = judge(h * (E1 * k1 + E2 * k2 + E3 * k3), U3)
+            g = GAM * h; on = ahead is not None and k0 is not None; U1 = stage(u, g, t + g, u + (g * (k0 + g * bend if on and bend is not None else k0) if k0 is not None else 0)); k1 = (U1 - u) / g; b = u + h * A21 * k1; U2 = stage(b, g, t + C[1] * h, b + g * (k1 + (C[1] - C[0]) / C[0] * (k1 - k0) if on else k1)); k2 = (U2 - b) / g
+            b = u + h * (B1 * k1 + B2 * k2); U3 = stage(b, g, t1, b + g * (k2 + (1 - C[1]) / (C[1] - C[0]) * (k2 - k1) if on else k2)); k3 = (U3 - b) / g; e = judge(h * (E1 * k1 + E2 * k2 + E3 * k3), U3)
             if not math.isfinite(e): raise FloatingPointError
         except FloatingPointError: ok, e = False, None
         except Shut:
             ok, e = False, None
             if h < 1e-3 * max(t, JUMP * end): clock.shut = t; break
+        if ahead and ok and e > 1 and k0 is None:      # right after something changed all at once: if a step five times as short is no better, twice over, the change itself is a jump, and the step goes over it
+            flat = flat + 1 if tried and h < .5 * tried[0] and e > .5 * tried[1] else 0; tried = h, e
+            if flat == 2: e, flat, tried = 1.0, 0, None; ahead()
         if not ok or e > 1:
             back += 1; h *= .2 if e is None else max(.2, .85 * e ** (-1 / 3)); fresh = fresh or not ok
             if h < 1e-12 * end or back > MOST: raise EngineError("diverged", f"The solution could not be followed beyond {span(t)}. Something changes too fast there, or the flow no longer has a smooth solution.")
@@ -83,7 +88,7 @@ def march(clock, u, stage, judge, label, alg=None, opening=True, each=None, read
             else: m = h * k0; n = h * k3; q = (1 + 2 * s) * z * z * u + s * z * z * m + s * s * (3 - 2 * s) * U3 + s * s * z * n; d = (6 * s * z * (u - U3) + (3 * s - 1) * z * m + s * (3 * s - 2) * n) / h
             times.append(float(want[at])); sol.append(q if s < 1 else U3.copy()); rate.append(d if s < 1 else k3.copy()); at += 1
             if mark: mark(times[-1], sol[-1])
-        u, k0, t, fresh = U3, k3, t1, False; f = min(5.0, .85 * max(e, 1e-9) ** (-1 / 3)); full = h if not land else max(h, hist[-2] if len(hist) > 1 else h)
+        bend = (k3 - k2) / (h * (1 - C[1])) if ahead else None; u, k0, t, fresh = U3, k3, t1, False; f = min(5.0, .85 * max(e, 1e-9) ** (-1 / 3)); full = h if not land else max(h, hist[-2] if len(hist) > 1 else h)
         h = full * f if f > 1.3 or f < 1 else full
         if land and stop == must and t < end: fresh = True; k0 = None; h = min(h, JUMP * end if t in clock.jumps else h)
         if time.time() - told > .25: told = time.time(); clock.log(f"{label} {span(t)} of {span(end)}")
@@ -173,7 +178,7 @@ class Solid:
         V, S, vec = self.V, self.S, self.vec; self.lasts = 0.0; u, v = V.TnT(); self.extra = extra; self.n = V.ndof; self.M = BilinearForm(V); self.M += (self.inertia(u, v) if r.plate else r.prop("rho") * InnerProduct(u, v) * self.w) * dx(definedon=self.D); self.M += (r.P2.nothing(u, v) if r.plate else 0 * InnerProduct(Grad(u), Grad(v))) * dx(definedon=self.D); self.M.Assemble(); self.Mm = self.M.mat; self.ties = r.ties if not r.plate else None
         self.res = vec.copy(); self.t1, self.t2 = self.gf.vec.CreateVector(), self.gf.vec.CreateVector(); self.idx = S.idx; bcs = [b for b in r.job["bcs"] if b["kind"] in ("pressure", "traction", "force", "displacement", "moment")] + (r.job.get("refs") or []) + r.job.get("face", []) + r.job.get("warps", []); self.timed = bool(extra) or "T" in r.G or moves(bcs); self.held_ = None; self.fv = None
         c.set(0); vec[:] = 0; T = r.G.get("T"); calm = c.settled.get("structure"); hold = T.vec.FV().NumPy().copy() if T is not None else None
-        if not calm and T is not None: T.vec.FV().NumPy()[:] = float(r.job.get("Tref", 20))
+        if not calm and T is not None: tv = T.vec.FV().NumPy(); tv[:] = 0; tv[:r.mesh.nv] = float(r.job.get("Tref", 20))      # the unknowns at the corners are the values themselves, the others what is on top of that
         if calm and self.pair:
             import moving; self.pair.base = self.load()
             try: f0, _ = moving.rest(self.pair)
@@ -287,7 +292,7 @@ RAW = {"H", "mur", "demag"}      # not smoothed, so their values jump from trian
 def moves(a): return uses(a, "t") if isinstance(a, list) and a and isinstance(a[0], str) else any(moves(q) for q in (a.values() if isinstance(a, dict) else a)) if isinstance(a, (dict, list, tuple)) else False
 
 
-def story(r):
+def story(r, swims=False):
     """Solve a job over time: every physics from start to end, then the results at each kept moment."""
     job, on = r.job, r.on; way = None if job.get("time") else job["path"]; c = r.clock = Clock(job.get("time") or dict(end=1.0)); c.log = r.log; mg = es = None
     if not way: r.G = {}; r.mag = r.est = None      # way: not time but a load that goes on a little at a time, over fields that are there already
@@ -304,6 +309,8 @@ def story(r):
         import charges; es = charges.Static(r)
         if es.heats(): r.log("solving the electric field"); r.partners.append(es); c.set(0); es.solve(); more += es.heat()
     if more: job = r.job = {**job, "sources": [*base, *more]}
+    import swim, moving as mv; r.swims = some and not way and (c.inertia or swims) and swim.wanted(r); r.stream = None
+    if r.swims: r.shape = mv.Shape(r); r.stream = mv.Stream(r)
     if some: r.solve_fields(); m = r.march
     if way: mg, es, on = r.mag, r.est, r.on
     times = c.times; n = len(times); r.mag, r.est = mg, es
@@ -315,6 +322,11 @@ def story(r):
         if m: flows(i, True, None)
         if mg: mg.recall(i) if hasattr(mg, "track") else mg.solve()
         if es: es.solve()
+    def together():
+        nonlocal m, times, n
+        r.solve_structure(); s = r.solid_ = swim.Together(r); r.log("flow and parts together"); s.run(); times = c.times = list(s.t); n = len(times); m = r.march
+        if n < 2: raise EngineError("shut", "The parts squeeze the fluid shut right at the start, so there is nothing to follow. Raise the load more slowly, or draw them further apart.")
+        return s
     def moving():
         extra = {}
         if follow:
@@ -337,8 +349,11 @@ def story(r):
         c.led = [q for q in c.led if q[2] is not extra.get("now") and not ("T" in r.G and q[1][0].size == r.G["T"].vec.size and q is c.led[-1])]; return s
     def show(i, first=False, X=None):
         c.set(times[i]); r.__dict__.pop("_vr", None); r.__dict__.pop("_ch", None)
+        if r.swims: solid.place(i)
         if m: flows(i, first, X)
-        if follow: solid or r.pair.pull(slow[0][i], 0)
+        if r.swims:
+            with r.shape: [(q.reshape(), q.solve()) for q in (mg, es) if q]
+        elif follow: solid or r.pair.pull(slow[0][i], 0)
         elif not way:
             if mg: mg.recall(i) if hasattr(mg, "track") else mg.solve()
             if es: es.solve()
@@ -365,16 +380,22 @@ def story(r):
         f = q["loads"](); r.loadvec = f; q["settle"](f, 1.0 if q["big"] and shape.at is not None and abs(shape.at - i) == 1 else 0.0); q["finish"](f); shape.at = i
     shape.at = None
     def flows(i, first, X):
-        m["vec"][:] = m["X"][i] if X is None else X; m["level"]()
-        if m["hot"] or first: m["mass"].Assemble()
+        m["vec"][:] = m["X"][i] if X is None else X; r.swims or m["level"]()
+        if r.swims: solid.level()
+        if m["hot"] or first:
+            with r.aflow(): m["mass"].Assemble()
         v = r._gX.vec.CreateVector(); v.FV().NumPy()[:] = m["rate"][i]; r.rate = (m["mass"].mat * v).Evaluate().FV().NumPy().copy()
         if "T" in r.G:
             gain.vec.data = v
             if r.twin: r.twin.bring(r.G["T"])      # parts that touch have a mesh of their own, which needs the temperature of this moment too
     solid = slow = held = path = None; follow = False; touch = [None] * len(times)
     if way: r.solve_structure(); import yielding; path, times, info = yielding.climb(r, way); c.times = times; n = len(times); touch = [None] * n; c.end = times[-1]; r.meta["path"] = info
+    elif r.swims: solid = together()
     elif on["structure"] and not r.beam:
-        c.set(0); (m or mg or es) and pieces(0); r.solve_structure(); import moving as mv; follow = mv.wanted(r) and not hasattr(mg, "track")
+        c.set(0); (m or mg or es) and pieces(0); r.solve_structure(); follow = mv.wanted(r) and not hasattr(mg, "track")
+        if m and not swims and not c.inertia and swim.wanted(r):
+            if swim.steers(r, pieces, n): r.log("the parts steer the flow"); r.job = {**job, "sources": base} if more else job; r.partners = []; r.steps = 0; [r.__dict__.pop(k, None) for k in ("_vr", "_vf", "_ch", "rate", "gain", "solid", "march")]; r.rate = None; return story(r, True)
+            r.meta["follow"] = dict(flow="still")
         def before(i): c.set(times[i]); m and flows(i, True, None)
         if c.inertia:
             solid = moving(); times = c.times = list(solid.t)
