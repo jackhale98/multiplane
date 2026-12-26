@@ -5,7 +5,8 @@ Input  : a "job" (plain dict): segments with left/right domains, materials,
 Output : dict with "meta" (JSON-able) and "arrays" (numpy float32/int32).
 
 Solve order: [electric + heat + flow] as ONE coupled Newton system, then structure,
-loaded by the temperature and the fluid traction (one-way). Electric and magnetic forces can follow the parts as they move (moving.py). Flow is either in the page (velocity and
+loaded by the temperature and the fluid traction. Electric and magnetic forces, and a steady flow with its heat, can follow the parts
+as they move (moving.py). Flow is either in the page (velocity and
 pressure) or through it (settled flow along a channel seen in cross-section), or both in one channel.
 """
 import contextlib, json, math, time
@@ -97,6 +98,7 @@ def nested_dissection(G, xy, leaf=60):
 
 
 ROUGH = 1e-4     # forces that may be left over, against the load, where that is all double precision can give: a very stiff part that a soft one carries far
+CARRIED = {"T", "q", "made", "speed", "vx", "vy", "vz", "p", "V", "J"}      # what is solved together with a flow
 LEAP = 0.5       # when the second round of a step still changes the flow by more than this share of the first, the step was too long to follow
 THREE = ((.5 - math.sqrt(.15), 5 / 18), (.5, 8 / 18), (.5 + math.sqrt(.15), 5 / 18))      # places and weights to average over a stretch from 0 to 1
 COARSER = 2.5    # mesh size ratio of the coarse start
@@ -281,7 +283,7 @@ class Smooth:
 class Run:
     def __init__(self, job, log=lambda *a: None):
         self.job, self.log, self.t0, self.time = job, log, time.time(), {}; self._own = self.twin = self.contact = self.metal = self.life = None; self.press = Parameter(1.0); self.odds = []; self.calm = False; self.judge = None; self.clock = None; self.smooth = []; self.brisk = 0.0; self.frozen = False; self.still = None; self.rate = None; self.mp = None      # frozen: one moment of a longer story
-        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0; self.partners = []; self.est = None; self.shape = self.pair = None      # partners: fields that take turns with the temperature
+        self.axi = job["mode"] == "axi"; self.warn = []; self.meta = {}; self.seed, self.coarse, self.steps = None, False, 0; self.partners = []; self.est = None; self.shape = self.pair = self.stream = None; self.flowed = False      # partners: fields that take turns with the temperature
         self.dom = {d["id"]: d for d in job["domains"]}
         ph = job["physics"]
         kind = lambda k: [d["id"] for d in job["domains"] if d["mat"]["kind"] == k]
@@ -303,6 +305,7 @@ class Run:
         self.w = self.mesh.MaterialCF(every, default=job["thickness"] * MM); self.we = self.mesh.BoundaryCF({e: min(every[i] for i in self.edge_sides(e)) for e in self.seg if self.edge_sides(e)}, default=job["thickness"] * MM)
 
     def bent(self): return self.shape or contextlib.nullcontext()      # inside this, fields are worked out on the shape the parts have taken
+    def aflow(self): return self.shape if self.shape and self.stream else contextlib.nullcontext()      # and inside this a flow and its heat, if they went along
 
     @contextlib.contextmanager
     def drawn(self):      # and inside this on the shape as drawn again
@@ -641,13 +644,13 @@ class Run:
                 for b in self.bcs("inlet"):
                     U0 = self.expr(b["U"]); prof = CF(1)
                     if b.get("profile") == "developed" and len(b["edges"]) == 1 and len(self.seg[b["edges"][0]]) == 1 and len(self.seg[b["edges"][0]][0]["pts"]) == 2:
-                        (ax, ay), (bx, by) = self.seg[b["edges"][0]][0]["pts"]; L2 = (bx - ax) ** 2 + (by - ay) ** 2
-                        s_ = ((x / MM - ax) * (bx - ax) + (y / MM - ay) * (by - ay)) / L2; prof = 6 * s_ * (1 - s_)
+                        went = self.shape.g if self.shape and self.shape.depth else CF((0, 0)); x0, y0 = x - went[0], y - went[1]; (ax, ay), (bx, by) = self.seg[b["edges"][0]][0]["pts"]; L2 = (bx - ax) ** 2 + (by - ay) ** 2
+                        s_ = ((x0 / MM - ax) * (bx - ax) + (y0 / MM - ay) * (by - ay)) / L2; prof = 6 * s_ * (1 - s_)
                         ends = [{(round(px, 6), round(py, 6)) for e in slip for g in self.seg[e] for px, py in (g["pts"][0], g["pts"][-1])} & {(round(px, 6), round(py, 6))} for px, py in ((ax, ay), (bx, by))]
                         if ends[0] and ends[1]: prof = CF(1)                       # free on both sides
                         elif ends[0]: prof = 1.5 * (1 - s_ * s_)                   # symmetry line at the start: half a channel
                         elif ends[1]: prof = 1.5 * s_ * (2 - s_)
-                        if self.axi and abs(ay - by) < 1e-9 and min(abs(ax), abs(bx)) < 1e-9: rr = x / MM / max(ax, bx); prof = 2 * (1 - rr * rr)
+                        if self.axi and abs(ay - by) < 1e-9 and min(abs(ax), abs(bx)) < 1e-9: rr = x0 / MM / max(ax, bx); prof = 2 * (1 - rr * rr)
                     items.append((b["edges"], -U0 * prof * specialcf.normal(2)))
                 for b in self.bcs("movingwall"): items += [([e], self.expr(b["U"]) * self.along(e) * specialcf.tangential(2)) for e in b["edges"]]
                 setb(Gb["u"], items, CF((0, 0))); uv = Gb["u"].vec.FV().NumPy(); fu = spaces[names.index("u")]
@@ -655,7 +658,9 @@ class Run:
                 if inl:   # walls win at shared corners; rescale so the requested flow rate is kept
                     uv[wd] = 0
                     for b in self.bcs("inlet"):
-                        B = self.bnd(b["edges"]); want = Integrate(-self.expr(b["U"]) * we * ds(definedon=B), mesh); got = Integrate(Gb["u"] * specialcf.normal(2) * we * ds(definedon=B), mesh)
+                        B = self.bnd(b["edges"])
+                        with self.drawn(): want = Integrate(-self.expr(b["U"]) * we * ds(definedon=B), mesh)      # an inlet that parts pull wider still lets the same amount in
+                        got = Integrate(Gb["u"] * specialcf.normal(2) * we * ds(definedon=B), mesh)
                         if abs(got) > 0: uv[np.array(list(fu.GetDofs(B)), bool)] *= want / got
                 else: uv[wd] = 0
             return bv.copy()
@@ -756,7 +761,7 @@ class Run:
             for k, (par, lvl) in (self.p0.items() if on["flow"] else ()): vec[rng["p"].start + self.pdofs[k]] += lvl
             for g in self.streams if on["flow"] else ():        # sealed: the average pressure is the one it was filled at, taken as zero
                 if not self.touching(g, "outlet"): D = self.mats(g); vec[rng["p"].start + self.pdofs[g[0]]] -= Integrate(G["p"] * w * dx(definedon=D), mesh) / Integrate(w * dx(definedon=D), mesh)
-        def joined():      # heat and an alternating field act on each other through the materials: in turns, until neither moves
+        def joined(steady=steady):      # heat and an alternating field act on each other through the materials: in turns, until neither moves
             hist = steady(); sw = self.partners if on["heat"] and not self.coarse else []
             for _ in range(40):
                 if not any([q.follow() for q in sw]): return hist
@@ -797,7 +802,11 @@ class Run:
             if loads is not None: ld = BilinearForm(X); ld += none; ld += loads
             run = march.Fields(self, gf=gf, rng=rng, names=names, free=free, S=S, a=a if live or warmcp else None, fix=fix, loads=ld, ml=ml, mh=mh, hotmass=warmcp or bool(on["flow"] and on["heat"] and (not kept or hot(self.planar, "k"))), old=old, ih=ih, bounds=bounds, timed=any(uses(b.get(k), "t") for b in self.job["bcs"] if b["kind"] in ("temperature", "voltage", "inlet", "movingwall") for k in b), floor=floor)
             t_, X_, dX_ = run.run(vec.copy()); done(); self.march = dict(t=t_, X=X_, rate=dX_, mass=mh, hot=run.hotmass, level=level, vec=vec, names=names, first=clock.first); return
-        hist = joined(); level()
+        def reflow():      # once more, with the parts where they are by now
+            for k, (par, lvl) in self.p0.items(): vec[rng["p"].start + self.pdofs[k]] -= lvl; par.Set(lvl)
+            try: vec[~free] = edges()[~free]; joined(lambda: newton(maxit, tol)); level()
+            finally: [par.Set(0.0) for par, _ in self.p0.values()]
+        self.reflow = reflow; hist = joined(); level()
         for par, _ in (self.p0.values() if on["flow"] else ()): par.Set(0.0)
         self.meta["newton"] = [float(h) for h in hist]; done()
 
@@ -911,8 +920,9 @@ class Run:
 
     def solve_parts(self):
         if self.shape and not self.clock:      # asked for once more: from the shape as drawn
-            self.shape = self.pair = None
+            again = self.flowed; self.shape = self.pair = None; self.flowed = False; self.__dict__.pop("_vr", None)
             for q in (self.mag, self.est): q and (q.reshape(), q.solve())
+            if again: self.reflow()
         t = time.time(); mesh, w, we = self.mesh, self.w, self.we; ids = self.solids; D = self.mats(ids); T = self.warmth(); num = self.clock.value if self.clock else float
         fx, fy, pen = [], [], []
         for b in self.bcs("fixed"): fx += b["edges"]; fy += b["edges"]
@@ -1001,7 +1011,8 @@ class Run:
                 if self.loaded or not (self.job.get("modes") or {}).get("freq"): raise loose
                 self.floating = True
             self.tick("setup", t)
-            if follows and not self.floating: first = sum(q.load(V) for q in (self.mag, self.est) if q); self.shape = moving.Shape(self); fv = moving.settle(self, S, a, V, gf, fv - first, first, settle, big, free, grips, held)
+            self.stream = moving.Stream(self) if follows and moving.washed(self) else None
+            if follows and not self.floating: first = sum(q.load(V) for q in (self.mag, self.est, self.stream) if q); self.shape = moving.Shape(self); fv = moving.settle(self, S, a, V, gf, fv - first, first, settle, big, free, grips, held)
             else: settle(fv)
             self.loadvec = fv.copy(); self.meta["residualS"] = max(S.worst, self.pair.K.worst if self.pair else 0.0); self.meta["dofsS"] = int(free.sum()); self.Kmat = a.mat; done = fv
         Fg = Id(2) + Grad(gf); s2, hz = sigma(gf, Grad(gf))
@@ -1168,11 +1179,12 @@ class Run:
     def recover(self):
         """Smoothed (Zienkiewicz-Zhu) stresses and heat flux per material, plus error estimates."""
         mesh, w = self.mesh, self.w; self.R, self.err = {}, {}; ne = mesh.ne; self.eta = np.zeros(ne); self.smooth = []
+        shape = None
         def project(cf, dim, regions, plain=None):      # plain: the same without what only turbulent channels need
             groups = {}
             for d in regions: groups.setdefault((json.dumps([self.dom[d]["mat"], self.dom[d].get("thickness")], sort_keys=True), plain is not None and d not in self.wild), []).append(d)
             fast = plain is not None and self.kq      # at points where it is known already
-            out = [(ids, self.smoothed(ids, dim, plain if easy else -(self.prop("k", self.G["T"]) + self.kq[0]) * grad(self.G["T"]), None if easy else self.kq[2]) if fast else self.smoothed(ids, dim, plain if easy else cf)) for (_, easy), ids in groups.items()]
+            out = [(ids, self.smoothed(ids, dim, plain if easy else -(self.prop("k", self.G["T"]) + self.kq[0]) * grad(self.G["T"]), None if easy else self.kq[2]) if fast else self.smoothed(ids, dim, plain if easy else cf, shape=shape)) for (_, easy), ids in groups.items()]
             return [mesh.MaterialCF({d: gs[i] for ids, gs in out for d in ids}, default=0) for i in range(dim)]
         if self.plate:      # stress runs evenly from one face to the other
             D, P = self.mats(self.solids), self.P2; r = project(CF((P.sm, P.sb)), 6, self.solids); m, b = r[:3], r[3:]; self.R["m"], self.R["b"] = m, b; self.R["s"] = [p + q for p, q in zip(m, b)] + [CF(0)]; E, nu = self.Emod, self.numod
@@ -1186,24 +1198,25 @@ class Run:
             et = np.array(Integrate(energy(e), mesh, element_wise=True)); tot = Integrate(energy(r), mesh); tot += Integrate(E * w * dx(definedon=D), mesh) * 1e-18      # strains below a billionth are noise
             self.err["structure"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
             if self.metal: self.R["ep"] = project([self.metal.ep], 1, self.metal.ids)[0]
-        mesh = self.mesh
-        if self.on["heat"]:
-            allr = [d["id"] for d in self.job["domains"]]; k = self.conductivity(); q = -k * grad(self.G["T"])
-            if self.wild: k, q = k.Compile(), q.Compile()      # turbulence terms share most of their work
-            r = project(q, 2, allr, -self.prop("k", self.G["T"]) * grad(self.G["T"]) if self.wild else None); self.R["q"] = r
-            form = lambda a, b: (a * a + b * b) / k * w * dx(**self.part)
-            et = np.array(Integrate(form(r[0] - q[0], r[1] - q[1]), mesh, element_wise=True)); ext = max(np.ptp([p.point[0] for p in mesh.vertices]), np.ptp([p.point[1] for p in mesh.vertices])); tot = Integrate(form(r[0], r[1]), mesh) + Integrate(k * w * dx(**self.part), mesh) * (1e-4 / ext) ** 2      # differences below a ten-thousandth of a degree are noise
-            self.err["heat"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
-        if self.on["flow"]:
-            g = Grad(self.G["u"]); F = self.mats(self.planar); c = [g[0, 0], g[0, 1], g[1, 0], g[1, 1]]; r = project(CF(tuple(c)), 4, self.planar)
-            f = lambda q: sum(a * a for a in q) * w * dx(definedon=F)
-            et = np.array(Integrate(f([r[i] - c[i] for i in range(4)]), mesh, element_wise=True)); tot = Integrate(f(r), mesh)
-            self.err["flow"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
-        if self.on["axial"]:
-            g = grad(self.G["W"]); r = project(g, 2, self.axial); f = lambda a, b: (a * a + b * b) * w * dx(definedon=self.mats(self.axial)); et = np.array(Integrate(f(r[0] - g[0], r[1] - g[1]), mesh, element_wise=True)); tot = Integrate(f(r[0], r[1]), mesh)
-            self.err["flow"] = max(self.err.get("flow", 0.0), float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300)))); self.eta += et / max(tot, 1e-300)
-        if self.on["electric"]:
-            C = self.mats(self.conductors); J = -self.prop("sigma", self.G.get("T")) * grad(self.G["V"]); self.R["J"] = project(J, 2, self.conductors)
+        mesh = self.mesh; shape = self.shape if self.stream else None
+        with self.aflow():
+            if self.on["heat"]:
+                allr = [d["id"] for d in self.job["domains"]]; k = self.conductivity(); q = -k * grad(self.G["T"])
+                if self.wild: k, q = k.Compile(), q.Compile()      # turbulence terms share most of their work
+                r = project(q, 2, allr, -self.prop("k", self.G["T"]) * grad(self.G["T"]) if self.wild else None); self.R["q"] = r
+                form = lambda a, b: (a * a + b * b) / k * w * dx(**self.part)
+                et = np.array(Integrate(form(r[0] - q[0], r[1] - q[1]), mesh, element_wise=True)); ext = max(np.ptp([p.point[0] for p in mesh.vertices]), np.ptp([p.point[1] for p in mesh.vertices])); tot = Integrate(form(r[0], r[1]), mesh) + Integrate(k * w * dx(**self.part), mesh) * (1e-4 / ext) ** 2      # differences below a ten-thousandth of a degree are noise
+                self.err["heat"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
+            if self.on["flow"]:
+                g = Grad(self.G["u"]); F = self.mats(self.planar); c = [g[0, 0], g[0, 1], g[1, 0], g[1, 1]]; r = project(CF(tuple(c)), 4, self.planar)
+                f = lambda q: sum(a * a for a in q) * w * dx(definedon=F)
+                et = np.array(Integrate(f([r[i] - c[i] for i in range(4)]), mesh, element_wise=True)); tot = Integrate(f(r), mesh)
+                self.err["flow"] = float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300))); self.eta += et / max(tot, 1e-300)
+            if self.on["axial"]:
+                g = grad(self.G["W"]); r = project(g, 2, self.axial); f = lambda a, b: (a * a + b * b) * w * dx(definedon=self.mats(self.axial)); et = np.array(Integrate(f(r[0] - g[0], r[1] - g[1]), mesh, element_wise=True)); tot = Integrate(f(r[0], r[1]), mesh)
+                self.err["flow"] = max(self.err.get("flow", 0.0), float(math.sqrt(max(et.sum(), 0) / max(tot + et.sum(), 1e-300)))); self.eta += et / max(tot, 1e-300)
+            if self.on["electric"]:
+                C = self.mats(self.conductors); J = -self.prop("sigma", self.G.get("T")) * grad(self.G["V"]); self.R["J"] = project(J, 2, self.conductors)
         if self.mag:
             m = self.mag; groups = {}; parts = m.Bc if m.ac else [m.B]
             for d in self.dom: groups.setdefault(json.dumps([self.dom[d]["mat"], m.magnets.get(d), d in m.J if m.ac else m.J.get(d, 0) != 0, d in m.eddy], sort_keys=True), []).append(d)
@@ -1321,6 +1334,8 @@ class Run:
         import rim
         if qty == "mflux":
             with self.bent(): return self.mag.edge_flux(edges)
+        if qty not in ("Rx", "Ry", "Rz") and self.aflow() is self.shape and self.shape and not self.shape.depth:
+            with self.aflow(): return self.totals(edges, qty, whole)
         if qty == "flowrate": return Integrate(self.G["u"] * specialcf.normal(2) * self.we * ds(definedon=self.bnd(edges)), self.mesh)
         if qty in ("Rx", "Ry", "Rz"):
             if self.beam: raise EngineError("probe", "A beam's supports are at its ends, not on this drawing.")
@@ -1381,7 +1396,7 @@ class Run:
         cf, regs = self.F[q]; ids = [d["id"] for d in self.job["domains"]]; regs = [r for r in p["regions"] if regs is None or r in regs]
         if not regs: raise EngineError("probe", "This quantity doesn't exist in that region.")
         if p["agg"] in ("avg", "total"):
-            with self.apart() if q in self.there else contextlib.nullcontext(): D = self.mats(regs); I = Integrate(cf * self.w * dx(definedon=D), self.mesh); return {"value": float(I / (Integrate(self.w * dx(definedon=D), self.mesh) if p["agg"] == "avg" else 1))}
+            with self.apart() if q in self.there else self.aflow() if q in CARRIED else contextlib.nullcontext(): D = self.mats(regs); I = Integrate(cf * self.w * dx(definedon=D), self.mesh); return {"value": float(I / (Integrate(self.w * dx(definedon=D), self.mesh) if p["agg"] == "avg" else 1))}
         m = np.repeat(np.isin(self.elreg, [ids.index(r) for r in regs]), 6); i = np.flatnonzero(m); v = self.arr[q][i]
         j = int(np.argmax(v) if p["agg"] == "max" else np.argmin(v)); return {"value": float(v[j]), "at": self.P[i[j]].tolist()}
 
@@ -1469,6 +1484,7 @@ class Run:
     def balance(self):
         out = {}
         if self.on["heat"]:
+          with self.aflow():
             outer = [e for e in self.seg if len(self.edge_sides(e)) == 1]; r = self.vol_residual()[self.rng["T"]]; fs = self.G["T"].space
             into = {}
             for b in self.job["bcs"]:
@@ -1503,10 +1519,13 @@ class Run:
                 for q in self.pinned.values():
                     for k in (0, 1): out["force"]["reaction"][k] += q["held"][k] + q["spring"][k]; out["force"]["size"] += abs(q["held"][k] + q["spring"][k])
             if self.plate: out["force"]["bed"] = self.P2.bedding()
-        if self.on["axial"]: out["through"] = self.channels()
+        if self.on["axial"]:
+            with self.aflow(): out["through"] = self.channels()
         if self.on["flow"]:
+          with self.aflow():
             n = specialcf.normal(2); g = lambda k: float(Integrate(self.G["u"] * n * self.we * ds(definedon=self.bnd(self.edges_of(k))), self.mesh)) if self.edges_of(k) else 0.0
             i, o = g("inlet"), g("outlet"); out["flow"] = {"in": -i, "out": o}
+            if self.edges_of("inlet") and self.edges_of("outlet"): un = self.G["u"] * n; out["flow"]["back"] = float(Integrate(IfPos(un, 0, -un) * self.we * ds(definedon=self.bnd(self.edges_of("outlet")), bonus_intorder=6), self.mesh)) / max(abs(o), 1e-300)      # what turns round at the outlet, as a share of what leaves
             best = None
             for g in self.streams:
                 past = self.obstacle(g)
@@ -1638,7 +1657,7 @@ def solve(job, log=lambda *a: None):
     touch = int(job["mesh"].get("touch", 0)) if job.get("contacts") else 0      # more rounds just where parts touch along a stretch too short for the mesh
     for k in range(max(passes, touch) + 1):
         r.G = {}; r.__dict__.pop("_vr", None); log("solving coupled fields" if any(r.on[a] for a in ("electric", "heat", "flow", "axial")) else "solving")
-        r.mag = r.est = r.shape = r.pair = None; r.partners = []; more = []
+        r.mag = r.est = r.shape = r.pair = r.stream = None; r.flowed = False; r.partners = []; more = []
         if r.on["magnetic"]:
             import magnetics; r.mag = magnetics.of(r)
             if r.mag.ac: log("solving the alternating field"); r.partners.append(r.mag); r.mag.begin()

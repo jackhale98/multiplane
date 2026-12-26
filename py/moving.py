@@ -17,27 +17,48 @@ SPOTS = IntegrationRule([(1 / 3, 1 / 3), (0, 0), (1, 0), (0, 1), (.5, 0), (0, .5
 
 def wanted(r):
     """Does the field follow the movement in this job? Only where it can: not in a beam's section or a plate."""
-    return bool(r.job["physics"].get("follow")) and bool(r.on["structure"]) and not r.beam and not r.plate and bool(r.mag or r.est) and not getattr(r.mag, "hard", False)
+    return bool(r.job["physics"].get("follow")) and bool(r.on["structure"]) and not r.beam and not r.plate and (bool(r.mag or r.est) and not getattr(r.mag, "hard", False) or washed(r))
+
+
+def washed(r):
+    """Is there a steady flow beside a part, which can go another way once the part has moved?"""
+    import yielding; return bool(r.on["flow"]) and not r.clock and not getattr(r.mag, "hard", False) and not r.job.get("contacts") and not yielding.wanted(r) and any(len(q) == 2 and len(q & set(r.planar)) == 1 and q & set(r.solids) for q in map(r.edge_sides, r.seg))
 
 
 class Closed(Exception): pass
 
 
+class Stream:
+    """A steady flow, and the heat it carries, that goes round the parts where they are by now."""
+    def __init__(self, r): self.r = r
+    def reshape(self): self.r.__dict__.pop("_vr", None)
+    def solve(self):
+        try: self.r.reflow()
+        except FloatingPointError: raise Closed(0)
+    def load(self, V): return self.r.fluid_load()
+
+
 class Shape:
     """The mesh as it lies with the parts moved. Inside a `with` everything that is worked out feels the moved shape."""
     def __init__(self, r):
-        self.r = r; mesh = self.mesh = r.mesh; sp = mesh._space; W = self.W = VectorH1(mesh, order=2); self.g = GridFunction(W); self.depth = 0; self.h = W.ndof // 2; self.nv = nv = mesh.nv; dofs = lambda q, s=W: np.array(list(s.GetDofs(q)), bool)
+        self.r = r; mesh = self.mesh = r.mesh; sp = mesh._space or {}; W = self.W = VectorH1(mesh, order=2); self.g = GridFunction(W); self.depth = 0; self.h = W.ndof // 2; self.nv = nv = mesh.nv; dofs = lambda q, s=W: np.array(list(s.GetDofs(q)), bool)
         air = [d for d in r.dom if d not in r.solids] + ["~air"]; self.air = mesh.Materials("|".join(air)); self.solid = dofs(r.mats(r.solids)); C = self.C = VectorH1(mesh, order=1); u, v = C.TnT(); self.v = v; B = lambda ids: mesh.Boundaries("|".join(ids))
         still = np.zeros((2, nv), bool); corner = lambda q: dofs(q)[:nv]; still[:, corner(mesh.Materials("~far"))] = True; es = r.job.get("electrostatics") or {}; thin = [e for q in [*es.get("electrodes", []), *es.get("films", [])] for e in q.get("edges", []) if e in r.seg]
         if thin: still[:, corner(B(thin))] = True      # metal foil that lies on no part stays where it was drawn
         self.slides = []; self.size = 1 / specialcf.mesh_size
-        for i, L in enumerate(sp["lines"]):      # along a mirror line the air may slide, but not cross it
+        for i, L in enumerate(sp.get("lines", [])):      # along a mirror line the air may slide, but not cross it
             ids = [e for e, l in r.seg.items() if all(abs(L["d"][0] * (p[1] - L["p"][1]) - L["d"][1] * (p[0] - L["p"][0])) < 1e-6 * sp["R1"] for s in l for p in s["pts"])] + [s["id"] for s in sp["segs"] if s["id"] in (f"~along{i}", f"~cut{i}")]
             if not ids: continue
             on = corner(B(list(dict.fromkeys(ids)))); n = np.array([-L["d"][1], L["d"][0]])
             if abs(n[1]) < 1e-9: still[0, on] = True
             elif abs(n[0]) < 1e-9: still[1, on] = True
             else: self.slides.append((B(list(dict.fromkeys(ids))), n))
+        if washed(r):      # the rim of the fluid stays where it is; a straight one may slide along itself
+            inside = {q["id"] for q in sp.get("segs", [])}; wall = {**{e: r.edge_normal_axis(e) if any(e in r.edges_of(q) for q in ("inlet", "outlet", "slip")) else None for e in r.seg}, **{e: "x" for e in r.seg if r.axi and r.on_axis(e)}}
+            for e in r.seg:
+                if e not in inside and len(r.edge_sides(e)) == 1 and r.edge_sides(e) & set(r.fluids):
+                    on = corner(B([e]))
+                    for k in (0, 1): still[k, on] |= wall[e] in (None, "xy"[k])
         own = self.solid[:nv]; free = ~still & ~own & corner(self.air); self.free = BitArray(C.ndof); self.free.Clear()
         for i in np.flatnonzero(free.ravel()): self.free.Set(int(i))
         self.loose = np.flatnonzero(free.ravel()); self.rules = []; self.gone = 0.0; self.ends = None; self.D = Id(2) + Grad(self.g); self.at = None; self.least = 1.0
@@ -88,7 +109,7 @@ class Shape:
         """How much of a narrow gap the movement takes up, at the place where that is most: the share, where, and how wide it was drawn."""
         if self.ends is None:      # the two sides of every narrow gap, a little way inside it
             keep = []
-            for a, b in self.mesh._space.get("pairs", []):
+            for a, b in (self.mesh._space or {}).get("pairs", []):
                 try: [self.mesh(*map(float, (p + s * .01 * (b - a)) * MM)) for p, s in ((a, 1), (b, -1))]; keep.append((a, b))
                 except Exception: pass
             P = np.array(keep, float).reshape(-1, 2, 2); D = P[:, 1] - P[:, 0]; self.ends = P, D, np.hypot(*D.T), [self.mesh(*((q + s * .01 * D).T * MM)) for q, s in ((P[:, 0], 1), (P[:, 1], -1))] if keep else None
@@ -134,7 +155,9 @@ class Coupling:
     """One structure and the fields that pull on it."""
     def __init__(self, r, S, a, V, gf, base, settle, big, free, grips, held):
         self.r, self.S, self.a, self.V, self.gf, self.base, self.settle_, self.big, self.free, self.grips, self.held = r, S, a, V, gf, base, settle, big, free, grips, held; self.vec = gf.vec.FV().NumPy(); self.h = V.ndof // 2; self.shape = r.shape; self.tol = 1e-6; self.rounds = 0; self.res = gf.vec.CreateVector(); self.K = Keep(S, free); self.ready = False; self.amps = None; self.first = None; self.near = 1e-4
-        self.fields = [q for q in (r.mag, r.est) if q]
+        self.fields = [q for q in (r.mag, r.est) if q]; self.stream = r.stream
+        if self.stream: self.fields.append(self.stream); self.tol = 1e-5
+        self.share = 1.0      # how much of the push of the flow is on
 
     def far(self, d): nv = self.r.mesh.nv; h = self.h; return float(np.hypot(d[:nv], d[h:h + nv]).max(initial=0))
 
@@ -146,7 +169,7 @@ class Coupling:
         self.rounds += 1; f = np.zeros(self.V.ndof); r.near = self.near
         try:
             with self.shape:
-                for q in self.fields: q.reshape(); q.solve(); f += q.load(self.V)
+                for q in self.fields: q.reshape(); q.solve(); f += q.load(self.V) * (self.share if q is self.stream else 1.0)
         finally: del r.near
         return f
 
@@ -154,7 +177,11 @@ class Coupling:
     def answer(self, f):
         """Where these forces bring the parts."""
         r = self.r
-        if self.big: self.settle_(f, 1.0); return self.vec.copy()
+        if self.big:
+            try: self.settle_(f, 1.0); return self.vec.copy()
+            except EngineError as e:
+                if self.stream and e.code == "buckled": self.why = e; raise Closed(0)      # the push of the flow round the shape as drawn can be far more than what the parts end up with
+                raise
         t = time.time(); vec = self.vec; q = self.res.FV().NumPy(); vec[~self.free] = self.held()[~self.free]      # small movements: one set of equations for all rounds
         if not self.ready: self.a.AssembleLinearization(self.gf.vec); self.grips(self.a.mat, np.zeros(len(vec)))
         self.a.Apply(self.gf.vec, self.res); q -= f; self.grips(None, q, 1.0); vec[self.K.idx] -= self.K.again(q, True) if self.ready else self.K.solve(self.a.mat, q); self.ready = True; r.tick("linear solve", t); return vec.copy()
@@ -289,6 +316,7 @@ def rest(c, first=None, near=None):
     """The balance, also when it lies so close to the limit that plain rounds don't get there. Returns (forces, the limit if it had to be found)."""
     try: return c.balance(first, near), None
     except Closed: pass
+    if c.stream: return ramped(c), None
     c.vec[:] = 0; q = c.limit(); f = q["factor"]
     if not (math.isfinite(f) and f > 1): raise Snap(q)
     c.vec[:] = near = q["d0"] + (q["d"] - q["d0"]) * (1 - math.sqrt(max(0.0, 1 - 1 / f)))
@@ -296,9 +324,30 @@ def rest(c, first=None, near=None):
     except Closed: raise Snap({**q, "factor": 1.0})
 
 
+def ramped(c):
+    """The balance with a flow that bends a part a long way: its push is turned up a little at a time."""
+    c.vec[:] = 0; near, at, step = np.zeros(c.V.ndof), 0.0, .25
+    while at < 1:
+        c.share = min(1.0, at + step); c.r.log(f"flow and parts at {100 * c.share:.0f}% of the push")
+        try: f = c.balance(near=near); at = c.share; near = c.vec.copy(); step *= 1.5
+        except Closed:
+            c.vec[:] = near; step *= .4
+            if step < .02 and not at and c.why: raise c.why      # it isn't the flow, then
+            if step < .02: raise EngineError("washed", f"The flow bends the parts so far that no steady shape was found beyond {100 * at:.0f}% of its push. A channel may close, or the parts may start to flutter. Stiffer parts or a slower flow will settle.")
+    return f
+
+
+def small(c, first):
+    """Do the parts move so little that the flow stays as it is? Then nothing has to be solved again. Half a percent off the narrowest bit of a channel changes the flow through it by about one percent."""
+    if len(c.fields) > 1 or not c.stream: return False
+    try: g = c.answer(c.base + first)
+    except Closed: return False
+    c.shape.lay(c.V, g); q = np.array(Norm(Sym(Grad(c.shape.g)))(c.shape.mesh.MapToAllElements(SPOTS, VOL))).reshape(-1, len(SPOTS)).max(1); return bool(q[c.shape.inair].max(initial=0) < .003)
+
+
 def slower(r, Z):
     """How the pull changes with each of these movements, as forces along each of them: what it takes from the stiffness of a vibration."""
-    c = r.pair; x = c.vec.copy(); F = []
+    c = r.pair; x = c.vec.copy(); F = []; c.fields = [q for q in c.fields if q is not c.stream]      # a flow answers to a vibration in ways of its own, which aren't followed
     for z in Z.T: c.shape.lay(c.V, z); s = .002 / max(1 - c.shape.least, 1e-300); F.append((c.pull(x + s * z) - c.pull(x - s * z)) / 2 / s)
     c.pull(c.x); G = Z.T @ np.array(F).T; return (G + G.T) / 2
 
@@ -306,9 +355,17 @@ def slower(r, Z):
 def settle(r, S, a, V, gf, base, first, settle_, big, free, grips, held):
     """The steady case: called by the structure in place of a single solve. Returns the forces that balance."""
     c = r.pair = Coupling(r, S, a, V, gf, base, settle_, big, free, grips, held); info = r.meta["follow"] = {}; c.first = first; find = bool(r.job.get("snap"))
+    if small(c, first): r.shape = r.pair = r.stream = None; r.meta["follow"] = dict(flow="still"); vec = c.vec.copy(); c.vec[:] = 0; settle_(base + first); return base + first
+    c.vec[:] = 0; c.ready = False
     try: fv, q = rest(c, first)
     except Snap as e: raise snapped(e.q, r)
     vec = c.vec.copy()
+    if c.stream:
+        try: alone = c.far(c.answer(base + first)) / MM
+        except Closed: alone = None      # the flow round the shape as drawn would crush the parts
+        info["flow"] = dict(rounds=c.rounds, alone=alone, now=c.far(vec) / MM, squeeze=1 - r.shape.least); c.vec[:] = vec; r.flowed = True
+        if len(c.fields) == 1: return fv
+        c.fields = [q_ for q_ in c.fields if q_ is not c.stream]; c.base = base + c.stream.load(V); c.first = None; c.fe = c.pull(c.x)      # how the pull of a field goes on is judged with the flow as it is now
     info["eased"] = lam = c.eased(not find); c.vec[:] = vec
     if find: q = q or c.limit(lam); info["snap"] = {k: v for k, v in q.items() if k not in ("d", "d0", "square")}; info["snap"].update(amount(r, q)); c.vec[:] = vec; c.pull(c.x)
     k, at, w = r.shape.closed(); info.update(closed=k, at=at, gap=w, rounds=c.rounds); return fv

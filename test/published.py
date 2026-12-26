@@ -32,12 +32,13 @@ def between():
 
 @test
 def flag():
-    """Turek and Hron 2006, FSI1 and CFD1: a stream past a round post with a soft flag behind it. The flow here doesn't notice that the flag has moved, so the force on the drawn shape and the movement it leads to are compared."""
+    """Turek and Hron 2006, FSI1 and CFD1: a stream past a round post with a soft flag behind it. First with the flow of the drawn shape, whose forces are published for a stiff flag, then with a flow that goes round the flag where it has moved to."""
     H, L, c, r = 410, 2500, (200, 200), 50; w = math.asin(.2); x0 = 200 + 50 * math.cos(w)
     s = [("bot", [[0, 0], [L, 0]], 1, 0), ("out", [[L, 0], [L, H]], 1, 0), ("top", [[L, H], [0, H]], 1, 0), ("in", [[0, H], [0, 0]], 1, 0)] + [("post", q, 0, 1, 5) for q in arc(c, r, w, 2 * math.pi - w)] + [("root", q, 0, 2, 5) for q in arc(c, r, -w, w)] + [("fb", [[x0, 190], [600, 190]], 1 if 0 else 2, 1, 6), ("tip", [[600, 190], [600, 210]], 2, 1, 4), ("ft", [[600, 210], [x0, 210]], 2, 1, 6)]
-    v = go(job(s, [("f", mat("fluid", rho=1000.0, mu=1.0)), ("flag", mat(E=1.4e6, nu=.4, rho=1000.0))], [dict(kind="inlet", edges=["in"], U=.2, profile="developed"), dict(kind="outlet", edges=["out"], p=0), dict(kind="fixed", edges=["root"])],
-        [P("Fx", "edge", "Fx", agg="total", edges=["post", "fb", "tip", "ft"]), P("Fy", "edge", "Fy", agg="total", edges=["post", "fb", "tip", "ft"]), P("ux", "point", "ux", x=600, y=200), P("uy", "point", "uy", x=600, y=200)], h=30, physics=dict(flow=True, structure=True, largeDeflection=True)))
-    say("push along the stream, stiff flag, N", v["Fx"], 14.29, .005); say("push across, stiff flag, N", v["Fy"], 1.119, .01); print("  moved %.4f mm along and %.4f mm across; published with the flow following the flag: 0.0227 and 0.8209" % (v["ux"] * 1e3, v["uy"] * 1e3))
+    run = lambda follow, h=30, f=1: go(job([(n, q, l, r_, *([z[0] * f] if z else [])) for n, q, l, r_, *z in s], [("f", mat("fluid", rho=1000.0, mu=1.0)), ("flag", mat(E=1.4e6, nu=.4, rho=1000.0))], [dict(kind="inlet", edges=["in"], U=.2, profile="developed"), dict(kind="outlet", edges=["out"], p=0), dict(kind="fixed", edges=["root"])],
+        [P("Fx", "edge", "Fx", agg="total", edges=["post", "fb", "tip", "ft"]), P("Fy", "edge", "Fy", agg="total", edges=["post", "fb", "tip", "ft"]), P("ux", "point", "ux", x=600, y=200), P("uy", "point", "uy", x=600, y=200)], h=h, physics=dict(flow=True, structure=True, largeDeflection=True, follow=follow)))
+    v = run(False); say("push along the stream, stiff flag, N", v["Fx"], 14.29, .005); say("push across, stiff flag, N", v["Fy"], 1.119, .01)
+    a = run(True, 12, .4); say("push along, soft flag, N", a["Fx"], 14.295, .003); say("push across, N", a["Fy"], .7638, .005); say("tip moves along, mm", a["ux"] * 1e3, .0227, .005); say("tip moves across, mm", a["uy"] * 1e3, .8209, .005); print("  with the flow of the drawn shape: %.4f mm across" % (v["uy"] * 1e3))
 
 @test
 def holm():
