@@ -75,7 +75,8 @@ footer{border-top:1.5px solid var(--ink);display:grid;grid-template-columns:minm
   #covers dl div{grid-template-columns:minmax(0,1fr)}#examples ul{grid-template-columns:repeat(3,minmax(0,1fr));gap:22px 12px;font-size:16px}#examples svg{padding:7px;margin-bottom:7px}#examples span{display:none}
   footer{padding-left:0}.notes{padding-inline:var(--side)}.block{border:0;border-top:1.5px solid var(--ink)}.block th{padding-left:var(--side)}.block .last td{padding-left:var(--side)}
 }
-@media (max-width:350px){#top nav{display:none}}
+@media (max-width:600px){#planes canvas{aspect-ratio:.82}}
+@media (max-width:350px){#planes canvas{aspect-ratio:.76}#top nav{display:none}}
 [data-failed] canvas{display:none!important}#letters[data-failed]{display:grid;place-items:center;font-size:13vw;font-weight:800}#letters[data-failed]::before{content:"Multiplane"}#breeze[data-failed]{min-height:380px}#breeze[data-failed] .strip{display:none}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media (forced-colors:active){.go,.slide input::-webkit-slider-thumb{border:1px solid}}
