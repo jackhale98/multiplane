@@ -22,6 +22,12 @@ Without it the app still works, with SuperLU, only slower.
 
 Opening the file directly does not work, because browsers block workers and WebAssembly from `file://`. The first solve loads about 45 MB of solver files, which are then kept for offline use.
 
+## Drawing with a pen
+
+Once a pen such as the Apple Pencil touches the screen, it draws, and fingers only move and zoom the view. So the hand can rest on the screen while you draw. *Draw with fingers too*, under Draw, lets fingers draw again. If the pen has a button, holding it moves the view. If it has an eraser end, that takes away the edge it touches.
+
+This was tested with simulated pens and palms in Chromium and WebKit, not yet on real tablets.
+
 ## The front page
 
 Every picture on it is an answer from the solver, stored in `assets/front`. After a change to the solver, or to one of the examples it shows, work them out again (needs `pip install fonttools brotli shapely`; the breeze and the flag take a few minutes):
@@ -49,7 +55,7 @@ After adding or changing an example, `node front/examples.mjs` redraws the list,
 | `js/job.js` | Turns a project into a solver job; formulas and measurements |
 | `js/checks.js` | Warnings and advice |
 | `js/studies.js`, `js/pool.js`, `js/worker.js` | Sweeps, optimisation, mesh check; parallel solver workers |
-| `js/view.js`, `js/field.js`, `js/plot.js`, `js/ui.js`, `js/phone.js` | Drawing, result colours, charts, panels, and Set up on small screens |
+| `js/view.js`, `js/field.js`, `js/plot.js`, `js/ui.js`, `js/phone.js`, `js/pen.js` | Drawing, result colours, charts, panels, Set up on small screens, and telling a pen from the hand that holds it |
 | `py/engine.py` | The physics, written for NGSolve |
 | `py/magnetics.py`, `py/swing.py` | Magnetic fields, the open space around the part, and alternating currents |
 | `py/charges.py`, `js/statics.js`, `js/lines.js` | Electric fields of electrodes and charge, their panels, and their field lines |
@@ -318,7 +324,8 @@ Each swing of a load takes its own steps, so a run is limited to 400 swings. For
 | `node test/front.mjs` | The front page with mouse and touch, on other screens and without a graphics card, its links into the app, and use without a connection. Add `mouse`, `touch`, `plain`, `links` or `offline` to run only that |
 | `node test/streams.mjs` | The same in the app: the switch, the picture, the results and the warnings |
 | `node test/wait.mjs` | What shows while a solve runs, on other screens and for people who prefer less movement |
-| `xvfb-run -a node test/webkit.mjs` | The site in WebKit, the engine inside Safari: the front page, opening examples from it, cut-off text (needs `webkit2gtk-driver` and `xvfb`). Add `all` or names of examples to open and solve those |
+| `xvfb-run -a node test/webkit.mjs` | The site in WebKit, the engine inside Safari: the front page, opening examples from it, cut-off text (needs `webkit2gtk-driver` and `xvfb`). Add `all` or names of examples to open and solve those, or `pen` for the palm |
+| `node test/pen.mjs` | Drawing with a pen while the hand rests on the screen: palms before, during and after a stroke, on the drawing and on the panel, fingers that move the view, both ends of the pen. Add `draw`, `rest` or `plain` to run only that |
 | `node test/phone.mjs` | Set up on phones and tablets by touch: the list and its pages, every example at five sizes, the keyboard, held sideways. Add `walk`, `320`, `390`, `768` or `844` to run only that |
 | `node test/fatigue.mjs` | Strength curves from what a material gives, every example that bears a load with fatigue switched on (needs `PY`), and the app with mouse and touch. Add `rules`, `parts` or `app` to run only that |
 | `python3 test/review.py` | What an independent review of the solver found wrong, kept as tests: cooling parts with mass, totals at edges that meet, joints, turning pressure, heat from shear, the CalculiX file (needs `ccx`). Add names to run only those |
